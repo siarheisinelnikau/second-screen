@@ -11,6 +11,7 @@ use std::{
 pub struct Settings {
     pub language: Language,
     pub theme: Theme,
+    pub show_splash_on_launch: bool,
     pub startup_updates: bool,
     pub bind_ip: String,
     pub port: u16,
@@ -21,6 +22,7 @@ impl Default for Settings {
         Self {
             language: Language::default(),
             theme: Theme::default(),
+            show_splash_on_launch: true,
             startup_updates: true,
             bind_ip: "127.0.0.1".into(),
             port: 7420,
@@ -76,9 +78,31 @@ mod tests {
         let settings: Settings = serde_json::from_str(old).unwrap();
         assert_eq!(settings.language, Language::English);
         assert_eq!(settings.theme, Theme::Dark);
+        assert!(settings.show_splash_on_launch);
         assert_eq!(settings.bind_ip, "192.168.1.20");
         assert_eq!(settings.port, 8123);
         assert!(!settings.startup_updates);
+    }
+
+    #[test]
+    fn splash_preference_survives_reload_independently_of_startup_updates() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let mut settings = Settings {
+            language: Language::Italian,
+            theme: Theme::Light,
+            startup_updates: false,
+            ..Default::default()
+        };
+        for enabled in [false, true] {
+            settings.show_splash_on_launch = enabled;
+            save(&path, &settings).unwrap();
+            let reloaded = load(&path).unwrap();
+            assert_eq!(reloaded.show_splash_on_launch, enabled);
+            assert!(!reloaded.startup_updates);
+            assert_eq!(reloaded.language, Language::Italian);
+            assert_eq!(reloaded.theme, Theme::Light);
+        }
     }
     #[test]
     fn language_and_theme_survive_save_and_reload() {

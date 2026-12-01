@@ -120,6 +120,7 @@ impl Diagnostic {
             "layout": counts.layout - self.previous.layout,
             "raster": counts.raster - self.previous.raster,
             "present": counts.present - self.previous.present,
+            "splash": counts.splash - self.previous.splash,
         }));
         self.previous = counts;
     }

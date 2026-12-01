@@ -35,6 +35,7 @@ struct Counts {
     layout: u64,
     raster: u64,
     present: u64,
+    splash: u64,
 }
 struct Root {
     window: Arc<Window>,
@@ -132,7 +133,9 @@ impl Root {
         self.bitmap_size = [size.width, size.height];
         self.present()?;
         let interactive = self.app.presented(&self.ctx);
-        if interactive && !self.cleanup_done {
+        if !interactive {
+            self.counts.splash += 1;
+        } else if !self.cleanup_done {
             second_screen::update::cleanup_after_update(
                 &std::env::args().skip(1).collect::<Vec<_>>(),
             );
@@ -324,7 +327,7 @@ impl ApplicationHandler<Wake> for Host {
         {
             let c = &root.counts;
             let report = serde_json::json!({"backend":BACKEND,
-                "logic":c.logic,"layout":c.layout,"raster":c.raster,"present":c.present});
+                "logic":c.logic,"layout":c.layout,"raster":c.raster,"present":c.present,"splash":c.splash});
             let _ = std::fs::write(path, report.to_string());
         }
     }

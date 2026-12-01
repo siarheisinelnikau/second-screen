@@ -2,7 +2,7 @@
 
 An independent Windows host and embedded tablet/browser viewer. Rust, native desktop controls, one portable host EXE, no account or cloud relay. GPLv3-licensed; not affiliated with Duet.
 
-Version 0.4.0 refreshes the startup screen, app icon and light/dark palettes. The host now opens once per Windows settings profile, so launching another copy keeps the current sharing session in place. See [what changed in v0.4.0](release/notes/0.4.0.md).
+Version 0.4.1 adds a setting to skip the startup screen. See [what changed in v0.4.1](release/notes/0.4.1.md).
 
 The experimental virtual-display backend and driver sources remain available. Default builds remain mirroring/synthetic-only. The opt-in backend creates a genuine IddCx monitor after tablet approval and streams that target's surfaces; Windows desktop arrangement stays under your control. The complete driver could not be built here because WDK is absent, so real desktop extension is not yet verified. See [driver build/status](driver/README.md) and [validation](docs/DRIVER_VALIDATION.md).
 
@@ -29,7 +29,7 @@ node --test tests/viewer.test.cjs
 ./scripts/package.ps1 -Offline
 ```
 
-Omit `-Offline` on a clean development computer that needs dependencies. Cargo uses two jobs and a repository-local `target` directory. Packaging links the MSVC runtime statically and produces `dist/SecondScreen-v0.4.0.exe` and `dist/SHA256SUMS`. Ship the license notices alongside the EXE. To build the experimental selector, use `./scripts/package.ps1 -Offline -VirtualDisplay`. The display driver has a separate build.
+Omit `-Offline` on a clean development computer that needs dependencies. Cargo uses two jobs and a repository-local `target` directory. Packaging links the MSVC runtime statically and produces `dist/SecondScreen-v0.4.1.exe` and `dist/SHA256SUMS`. Ship the license notices alongside the EXE. To build the experimental selector, use `./scripts/package.ps1 -Offline -VirtualDisplay`. The display driver has a separate build.
 
 `./scripts/generate-notices.ps1 -Offline` regenerates the locked Windows dependency inventory and available code/font license texts. The inventory explicitly marks upstream archives missing standalone code-license texts. Resolve those notices and review font attribution before public distribution; this local build is not a publication-ready release.
 
@@ -43,6 +43,8 @@ Omit `-Offline` on a clean development computer that needs dependencies. Cargo u
 6. Use **Disconnect** in either application to revoke access, or **Stop sharing** to close the listener. The last frame is cleared on disconnect. An abandoned viewer expires after 15 seconds without authenticated requests; a pending request has a 60-second maximum approval window.
 
 Open **Settings** to choose **Language** (English, Русский, Français, Deutsch, Español, Italiano) and **Appearance → Light / Dark**. Changes apply immediately and save automatically. The tablet viewer has matching language and appearance selectors above its pairing form; its choices are saved in that browser independently of the host. English and Dark remain the defaults for existing installations. No restart or re-pairing is required when changing either preference.
+
+Clear **Show splash screen on launch** in **Settings** to go straight to Connect on the next launch. SecondScreen saves this choice automatically, separately from the startup update setting.
 
 Connection settings are saved by **Save settings** and immediately when changing the startup-update toggle. Storage: `%LOCALAPPDATA%/SecondScreen/settings.json`. Tokens and pairing codes are never persisted. Stream changes apply on the next start. A browser reload requires pairing again.
 
@@ -64,7 +66,7 @@ These client-area captures use the same components and CPU rasterizer as the Win
 
 ![Connect screen in dark mode with the optional virtual-display build](docs/screenshots/connect.png)
 
-![Settings with language, appearance and update controls](docs/screenshots/updates.png)
+![Settings with language, appearance, startup screen and update controls](docs/screenshots/updates.png)
 
 ## Verification
 

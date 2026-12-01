@@ -25,7 +25,7 @@ function applyPreferences(save = false) {
   for (const element of document.querySelectorAll?.("[data-i18n]") || []) element.textContent = t(element.dataset.i18n);
   $("language").value = language; $("theme").value = theme;
   $("code").placeholder = t("10-character code");
-  const version = document.querySelector?.('meta[name="application-version"]')?.content || "0.4.0";
+  const version = document.querySelector?.('meta[name="application-version"]')?.content || "0.4.1";
   $("footer").textContent = t("SecondScreen {version} · One paired viewer · No touch or keyboard forwarding", { version });
   document.title = `SecondScreen · ${t("VIEWER")}`;
   renderState();

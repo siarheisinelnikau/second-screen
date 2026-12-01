@@ -122,9 +122,15 @@ pub fn preferences(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
         ui.selectable_value(&mut settings.theme, Theme::Light, tr(language, "Light"));
         ui.selectable_value(&mut settings.theme, Theme::Dark, tr(language, "Dark"));
     });
+    let splash_changed = ui
+        .checkbox(
+            &mut settings.show_splash_on_launch,
+            tr(language, "Show splash screen on launch"),
+        )
+        .changed();
     note(ui, tr(language, "Changes are saved automatically."));
     ui.separator();
-    before != (settings.language, settings.theme)
+    splash_changed || before != (settings.language, settings.theme)
 }
 
 pub fn header(

@@ -48,10 +48,15 @@ impl Startup {
             settings.startup_updates = false;
         }
         ui::apply_theme(ctx, settings.theme);
+        let (pending, app) = if settings.show_splash_on_launch {
+            (Some((path, settings, message)), None)
+        } else {
+            (None, Some(App::new(ctx, path, settings, message)))
+        };
         Self {
             brand,
-            pending: Some((path, settings, message)),
-            app: None,
+            pending,
+            app,
         }
     }
 }
@@ -175,8 +180,11 @@ impl App {
         }
     }
     fn update_ui(&mut self, surface: &mut egui::Ui) {
+        let theme = self.settings.theme;
         if ui::preferences(surface, &mut self.settings) {
-            ui::apply_theme(surface.ctx(), self.settings.theme);
+            if self.settings.theme != theme {
+                ui::apply_theme(surface.ctx(), self.settings.theme);
+            }
             self.send_host(HostCommand::Save(self.settings.clone()));
         }
         let message = self.message.render(self.settings.language);
@@ -291,5 +299,31 @@ impl App {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::Application as _;
+
+    #[test]
+    fn new_host_uses_the_saved_splash_preference_on_its_first_frame() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        for enabled in [false, true] {
+            let settings = Settings {
+                show_splash_on_launch: enabled,
+                startup_updates: false,
+                ..Default::default()
+            };
+            settings::save(&path, &settings).unwrap();
+            let ctx = egui::Context::default();
+            let (_, brand) = ui::brand(&ctx).unwrap();
+            let mut startup = Startup::new(&ctx, brand, path.clone(), false);
+            assert_eq!(startup.app.is_none(), enabled);
+            assert_eq!(startup.presented(&ctx), !enabled);
+            assert!(startup.presented(&ctx));
+        }
     }
 }

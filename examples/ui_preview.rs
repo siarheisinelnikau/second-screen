@@ -38,6 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if scenario == 6 {
             settings.language = Language::German;
             settings.theme = Theme::Light;
+            settings.show_splash_on_launch = false;
         }
         ui::apply_theme(&ctx, settings.theme);
         let mut trusted = false;
