@@ -85,13 +85,13 @@ pub fn paint(
     painter.rect_stroke(
         stage,
         0,
-        Stroke::new(1.0, SILVER_BLUE.gamma_multiply(0.52)),
+        Stroke::new(1.0_f32, SILVER_BLUE.gamma_multiply(0.52)),
         StrokeKind::Inside,
     );
     if reveal > 0.0 {
         painter.line_segment(
             [clip.left_top(), clip.right_top()],
-            Stroke::new(1.0, SILVER_BLUE.gamma_multiply(1.0 - reveal)),
+            Stroke::new(1.0_f32, SILVER_BLUE.gamma_multiply(1.0 - reveal)),
         );
     }
 }
@@ -123,7 +123,7 @@ fn devices(painter: &Painter, stage: Rect, progress: f32) {
     painter.rect_stroke(
         tablet.expand(7.0 + glow * 5.0),
         16,
-        Stroke::new(3.0, SILVER_BLUE.gamma_multiply(halo)),
+        Stroke::new(3.0_f32, SILVER_BLUE.gamma_multiply(halo)),
         StrokeKind::Inside,
     );
     bezel(painter, tablet, tablet_edge);
@@ -141,7 +141,7 @@ fn devices(painter: &Painter, stage: Rect, progress: f32) {
         let trail: Vec<_> = (0..=16).map(|i| arc(travel * i as f32 / 16.0)).collect();
         painter.add(egui::Shape::line(
             trail,
-            Stroke::new(2.0, PORCELAIN.gamma_multiply(0.62 * (1.0 - glow))),
+            Stroke::new(2.0_f32, PORCELAIN.gamma_multiply(0.62 * (1.0 - glow))),
         ));
         for offset in [0.09, 0.17, 0.26] {
             painter.circle_filled(
@@ -171,7 +171,7 @@ fn bezel(painter: &Painter, frame: Rect, edge: Color32) {
         INK.gamma_multiply(0.85),
     );
     painter.rect_filled(frame, 10, INK);
-    painter.rect_stroke(frame, 10, Stroke::new(1.3, edge), StrokeKind::Inside);
+    painter.rect_stroke(frame, 10, Stroke::new(1.3_f32, edge), StrokeKind::Inside);
     painter.rect_filled(frame.shrink(8.0), 5, Color32::from_rgb(20, 33, 59));
 }
 
@@ -228,7 +228,7 @@ fn preview(painter: &Painter, window: Rect, active: bool) {
             thumbnail.center_bottom() + vec2(5.0, -6.0),
             thumbnail.right_top() + vec2(-3.0, 4.0),
         ],
-        Stroke::new(1.5, ink),
+        Stroke::new(1.5_f32, ink),
     ));
     for (row, length) in [0.38, 0.25, 0.32].into_iter().enumerate() {
         let from = pos2(
@@ -237,7 +237,7 @@ fn preview(painter: &Painter, window: Rect, active: bool) {
         );
         painter.line_segment(
             [from, from + vec2(window.width() * length, 0.0)],
-            Stroke::new(1.4, ink.gamma_multiply(0.68)),
+            Stroke::new(1.4_f32, ink.gamma_multiply(0.68)),
         );
     }
 }
