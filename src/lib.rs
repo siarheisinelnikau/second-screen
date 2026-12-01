@@ -3,6 +3,7 @@ pub mod i18n;
 pub mod pairing;
 pub mod server;
 pub mod settings;
+pub mod splash;
 pub mod ui;
 pub mod update;
 #[cfg(feature = "virtual-display")]

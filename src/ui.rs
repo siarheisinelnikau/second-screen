@@ -170,19 +170,6 @@ pub fn content(ctx: &egui::Context, add_contents: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
-pub fn startup(ctx: &egui::Context, brand: &egui::TextureHandle, language: Language) {
-    egui::CentralPanel::default().show(ctx, |ui| {
-        let stack_height = 164.0;
-        ui.add_space(((ui.available_height() - stack_height) / 2.0).max(0.0));
-        ui.vertical_centered(|ui| {
-            ui.add(egui::Image::new(brand).fit_to_exact_size(egui::vec2(86.0, 86.0)));
-            ui.add_space(8.0);
-            ui.label(RichText::new("SecondScreen").size(31.0).strong());
-            note(ui, tr(language, "Starting…"));
-        });
-    });
-}
-
 #[derive(Clone, Copy)]
 pub enum ConnectAction {
     Start,

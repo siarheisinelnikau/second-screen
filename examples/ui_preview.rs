@@ -3,6 +3,7 @@ use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 use second_screen::{
     i18n::Language,
     settings::{Settings, Theme},
+    splash,
     ui::{self, HostView, Page, UpdateView},
 };
 use std::{
@@ -29,6 +30,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         let ctx = egui::Context::default();
         let (_, brand) = ui::brand(&ctx)?;
+        let backdrop = (scenario == 5)
+            .then(|| splash::backdrop(&ctx))
+            .transpose()?;
         let mut renderer = EguiSoftwareRender::new(ColorFieldOrder::Rgba);
         let mut pixels = vec![[0u8; 4]; width * height];
         let mut settings = Settings {
@@ -87,8 +91,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ..Default::default()
                 },
                 |ctx| {
-                    if scenario == 5 {
-                        ui::startup(ctx, &brand, settings.language);
+                    if let Some(backdrop) = &backdrop {
+                        splash::paint(ctx, &brand, backdrop, settings.language, 0.75);
                         return;
                     }
                     ui::header(ctx, &brand, &mut page, settings.language);

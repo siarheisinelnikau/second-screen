@@ -31,9 +31,26 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     };
     let allow_startup_update = report.is_none();
+    let diagnostic_motion = report.as_ref().and_then(|_| {
+        match std::env::var("SECOND_SCREEN_DIAGNOSTIC_MOTION")
+            .ok()
+            .as_deref()
+        {
+            Some("on") => Some(true),
+            Some("off") => Some(false),
+            _ => None,
+        }
+    });
+    let animations_enabled = diagnostic_motion.unwrap_or_else(host::animations_enabled);
     host::run(
         Box::new(move |ctx, brand| {
-            Box::new(app::Startup::new(ctx, brand, path, allow_startup_update))
+            Box::new(app::Startup::new(
+                ctx,
+                brand,
+                path,
+                allow_startup_update,
+                animations_enabled,
+            ))
         }),
         report,
     )

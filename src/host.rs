@@ -12,7 +12,7 @@ use std::{
 };
 use winit::{
     application::ApplicationHandler,
-    event::WindowEvent,
+    event::{ElementState, KeyEvent, Touch, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     window::{Window, WindowId},
 };
@@ -23,8 +23,14 @@ pub trait Application {
     fn logic(&mut self, ctx: &egui::Context);
     fn ui(&mut self, ctx: &egui::Context);
     fn close_requested(&self) -> bool;
-    /// Returns whether the frame that was just presented is interactive.
-    fn presented(&mut self, ctx: &egui::Context) -> bool;
+    fn presented(&mut self, now: Instant) -> Presentation;
+    fn dismiss_splash(&mut self) -> bool;
+}
+
+#[derive(Clone, Copy)]
+pub enum Presentation {
+    Splash { progress: f32, next: Instant },
+    Interactive,
 }
 type Factory = Box<dyn FnOnce(&egui::Context, egui::TextureHandle) -> Box<dyn Application>>;
 #[derive(Debug)]
@@ -87,16 +93,28 @@ impl Root {
         self.counts.present += 1;
         Ok(())
     }
-    fn draw(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+    fn dismiss_splash(&mut self) -> bool {
+        if !self.app.dismiss_splash() {
+            return false;
+        }
+        self.dirty = true;
+        if self.drawable() {
+            self.window.request_redraw();
+        }
+        true
+    }
+
+    fn draw(&mut self, event_loop: &ActiveEventLoop) -> Result<Option<Presentation>> {
         if !self.drawable() {
-            return Ok(());
+            return Ok(None);
         }
         if !self.dirty {
-            return self.present();
+            self.present()?;
+            return Ok(None);
         }
         self.logic(event_loop);
         if event_loop.exiting() {
-            return Ok(());
+            return Ok(None);
         }
         let size = self.window.inner_size();
         ensure!(
@@ -132,8 +150,8 @@ impl Root {
             .extend(self.pixels.iter().copied().map(gdi_pixel));
         self.bitmap_size = [size.width, size.height];
         self.present()?;
-        let interactive = self.app.presented(&self.ctx);
-        if !interactive {
+        let frame = self.app.presented(Instant::now());
+        if matches!(frame, Presentation::Splash { .. }) {
             self.counts.splash += 1;
         } else if !self.cleanup_done {
             second_screen::update::cleanup_after_update(
@@ -141,10 +159,7 @@ impl Root {
             );
             self.cleanup_done = true;
         }
-        self.dirty = !interactive;
-        if self.dirty {
-            self.window.request_redraw();
-        }
+        self.dirty = false;
         self.input
             .handle_platform_output(&self.window, output.platform_output);
         if let Some(viewport) = output.viewport_output.remove(&egui::ViewportId::ROOT) {
@@ -165,7 +180,7 @@ impl Root {
             }
         }
         self.info.events.clear();
-        Ok(())
+        Ok(Some(frame))
     }
 }
 struct Host {
@@ -262,9 +277,21 @@ impl ApplicationHandler<Wake> for Host {
             return;
         }
         if matches!(event, WindowEvent::RedrawRequested) {
-            if let Err(error) = root.draw(event_loop) {
-                self.fail(error, event_loop);
+            match root.draw(event_loop) {
+                Ok(Some(frame)) => {
+                    if let Presentation::Splash { next, .. } = frame {
+                        self.next.schedule(next);
+                    }
+                    if let Some(diagnostic) = &mut self.diagnostic {
+                        diagnostic.record_frame(root, frame, Instant::now());
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => self.fail(error, event_loop),
             }
+            return;
+        }
+        if dismisses_splash(&event) && root.dismiss_splash() {
             return;
         }
         if let WindowEvent::Occluded(value) = event {
@@ -300,7 +327,7 @@ impl ApplicationHandler<Wake> for Host {
         }
         let mut deadline = self.next.0;
         if let Some(diagnostic) = &mut self.diagnostic
-            && let Some(root) = &self.root
+            && let Some(root) = &mut self.root
         {
             match diagnostic.update(now, root) {
                 Ok(true) => event_loop.exit(),
@@ -332,6 +359,50 @@ impl ApplicationHandler<Wake> for Host {
         }
     }
 }
+fn dismisses_splash(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::MouseInput {
+            state: ElementState::Pressed,
+            ..
+        } | WindowEvent::Touch(Touch {
+            phase: TouchPhase::Started,
+            ..
+        }) | WindowEvent::KeyboardInput {
+            event: KeyEvent {
+                state: ElementState::Pressed,
+                ..
+            },
+            is_synthetic: false,
+            ..
+        }
+    )
+}
+
+pub fn animations_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+        };
+        let mut enabled = 0i32;
+        // SAFETY: this read-only action writes a BOOL to the supplied pointer.
+        let read = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                (&mut enabled as *mut i32).cast(),
+                0,
+            )
+        };
+        read != 0 && enabled != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 pub fn run(factory: Factory, diagnostic_report: Option<PathBuf>) -> Result<()> {
     let event_loop = EventLoop::<Wake>::with_user_event().build()?;
     let proxy = event_loop.create_proxy();

@@ -7,20 +7,34 @@ use self::{
     host_worker::{HostCommand, HostEvent, HostWorker},
     update_worker::{UpdateCommand, UpdateWorker},
 };
-use crate::host;
+use crate::host::{self, Presentation};
 use second_screen::{
     VERSION,
     i18n::{self, Message, tr},
     server::Shared,
     settings::{self, Settings},
+    splash,
     ui::{self, ConnectAction, HostView, UpdateView},
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const SPLASH_DURATION: Duration = Duration::from_millis(1280);
+const SPLASH_FRAME_INTERVAL: Duration = Duration::from_millis(33);
+
+struct Splash {
+    backdrop: egui::TextureHandle,
+    first_present: Option<Instant>,
+    progress: f32,
+}
 
 pub(super) struct Startup {
     brand: egui::TextureHandle,
-    pending: Option<(PathBuf, Settings, Message)>,
-    app: Option<App>,
+    splash: Option<Splash>,
+    app: App,
 }
 
 impl Startup {
@@ -29,6 +43,7 @@ impl Startup {
         brand: egui::TextureHandle,
         path: PathBuf,
         allow_startup_update: bool,
+        animations_enabled: bool,
     ) -> Self {
         let (mut settings, message) = match settings::load(&path) {
             Ok(s) => (s, Message::default()),
@@ -48,44 +63,72 @@ impl Startup {
             settings.startup_updates = false;
         }
         ui::apply_theme(ctx, settings.theme);
-        let (pending, app) = if settings.show_splash_on_launch {
-            (Some((path, settings, message)), None)
-        } else {
-            (None, Some(App::new(ctx, path, settings, message)))
-        };
-        Self {
-            brand,
-            pending,
-            app,
-        }
+        let show_splash = settings.show_splash_on_launch && animations_enabled;
+        // Workers start now and can make progress while the illustration runs.
+        let app = App::new(ctx, path, settings, message);
+        let splash = show_splash
+            .then(|| splash::backdrop(ctx).ok())
+            .flatten()
+            .map(|backdrop| Splash {
+                backdrop,
+                first_present: None,
+                progress: 0.0,
+            });
+        Self { brand, splash, app }
     }
 }
 
 impl host::Application for Startup {
     fn close_requested(&self) -> bool {
-        self.app.as_ref().is_some_and(App::close_requested)
+        self.app.close_requested()
     }
 
     fn logic(&mut self, ctx: &egui::Context) {
-        if let Some(app) = &mut self.app {
-            app.logic(ctx);
-        }
+        self.app.logic(ctx);
     }
 
     fn ui(&mut self, ctx: &egui::Context) {
-        if let Some(app) = &mut self.app {
-            app.ui(ctx, &self.brand);
-        } else if let Some((_, settings, _)) = &self.pending {
-            ui::startup(ctx, &self.brand, settings.language);
+        if self
+            .splash
+            .as_ref()
+            .and_then(|scene| scene.first_present)
+            .is_some_and(|start| start.elapsed() >= SPLASH_DURATION)
+        {
+            self.splash = None;
+        }
+        if let Some(scene) = &mut self.splash {
+            let elapsed = scene
+                .first_present
+                .map_or(Duration::ZERO, |start| start.elapsed());
+            scene.progress = elapsed.as_secs_f32() / SPLASH_DURATION.as_secs_f32();
+            if scene.progress >= splash::HANDOFF {
+                self.app.ui(ctx, &self.brand);
+            }
+            splash::paint(
+                ctx,
+                &self.brand,
+                &scene.backdrop,
+                self.app.settings.language,
+                scene.progress,
+            );
+        } else {
+            self.app.ui(ctx, &self.brand);
         }
     }
 
-    fn presented(&mut self, ctx: &egui::Context) -> bool {
-        if let Some((path, settings, message)) = self.pending.take() {
-            self.app = Some(App::new(ctx, path, settings, message));
-            return false;
+    fn presented(&mut self, now: Instant) -> Presentation {
+        let Some(scene) = &mut self.splash else {
+            return Presentation::Interactive;
+        };
+        let start = *scene.first_present.get_or_insert(now);
+        Presentation::Splash {
+            progress: scene.progress,
+            next: (now + SPLASH_FRAME_INTERVAL).min(start + SPLASH_DURATION),
         }
-        true
+    }
+
+    fn dismiss_splash(&mut self) -> bool {
+        self.splash.take().is_some()
     }
 }
 
@@ -308,10 +351,10 @@ mod tests {
     use crate::host::Application as _;
 
     #[test]
-    fn new_host_uses_the_saved_splash_preference_on_its_first_frame() {
+    fn new_host_honors_saved_splash_and_reduced_motion_and_can_skip() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
-        for enabled in [false, true] {
+        for (enabled, animations) in [(false, true), (true, false), (true, true)] {
             let settings = Settings {
                 show_splash_on_launch: enabled,
                 startup_updates: false,
@@ -320,10 +363,20 @@ mod tests {
             settings::save(&path, &settings).unwrap();
             let ctx = egui::Context::default();
             let (_, brand) = ui::brand(&ctx).unwrap();
-            let mut startup = Startup::new(&ctx, brand, path.clone(), false);
-            assert_eq!(startup.app.is_none(), enabled);
-            assert_eq!(startup.presented(&ctx), !enabled);
-            assert!(startup.presented(&ctx));
+            let mut startup = Startup::new(&ctx, brand, path.clone(), false, animations);
+            let shows = enabled && animations;
+            assert_eq!(
+                matches!(
+                    startup.presented(Instant::now()),
+                    Presentation::Splash { .. }
+                ),
+                shows
+            );
+            assert_eq!(startup.dismiss_splash(), shows);
+            assert!(matches!(
+                startup.presented(Instant::now()),
+                Presentation::Interactive
+            ));
         }
     }
 }
