@@ -1,9 +1,12 @@
 //! Reactive egui CPU rasterization with softbuffer's Win32 GDI presenter.
 //! Unchanged expose events reuse the retained bitmap; minimized windows run logic only.
+mod diagnostic;
+
 use anyhow::{Result, anyhow, ensure};
 use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 use std::{
     num::NonZeroU32,
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -14,15 +17,19 @@ use winit::{
     window::{Window, WindowId},
 };
 
+const BACKEND: &str = "egui_software_backend 0.0.2 -> CPU RGBA -> softbuffer Win32 GDI";
+
 pub trait Application {
     fn logic(&mut self, ctx: &egui::Context);
     fn ui(&mut self, ctx: &egui::Context);
     fn close_requested(&self) -> bool;
+    /// Returns whether the frame that was just presented is interactive.
+    fn presented(&mut self, ctx: &egui::Context) -> bool;
 }
-type Factory = Box<dyn FnOnce(&egui::Context) -> Box<dyn Application>>;
+type Factory = Box<dyn FnOnce(&egui::Context, egui::TextureHandle) -> Box<dyn Application>>;
 #[derive(Debug)]
 struct Wake(Instant);
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Counts {
     logic: u64,
     layout: u64,
@@ -124,13 +131,17 @@ impl Root {
             .extend(self.pixels.iter().copied().map(gdi_pixel));
         self.bitmap_size = [size.width, size.height];
         self.present()?;
-        if !self.cleanup_done {
+        let interactive = self.app.presented(&self.ctx);
+        if interactive && !self.cleanup_done {
             second_screen::update::cleanup_after_update(
                 &std::env::args().skip(1).collect::<Vec<_>>(),
             );
             self.cleanup_done = true;
         }
-        self.dirty = false;
+        self.dirty = !interactive;
+        if self.dirty {
+            self.window.request_redraw();
+        }
         self.input
             .handle_platform_output(&self.window, output.platform_output);
         if let Some(viewport) = output.viewport_output.remove(&egui::ViewportId::ROOT) {
@@ -160,13 +171,13 @@ struct Host {
     root: Option<Root>,
     next: Deadline,
     error: Option<anyhow::Error>,
+    diagnostic: Option<diagnostic::Diagnostic>,
 }
 impl Host {
     fn create(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
-        let icon =
-            image::load_from_memory(include_bytes!("../assets/SecondScreen.png"))?.into_rgba8();
-        let icon =
-            winit::window::Icon::from_rgba(icon.as_raw().clone(), icon.width(), icon.height())?;
+        let (icon, brand) = second_screen::ui::brand(&self.ctx)?;
+        let (width, height) = icon.dimensions();
+        let icon = winit::window::Icon::from_rgba(icon.into_raw(), width, height)?;
         let window = Arc::new(
             event_loop.create_window(
                 Window::default_attributes()
@@ -196,10 +207,10 @@ impl Host {
             softbuffer::Context::new(window.clone()).map_err(|e| anyhow!("GDI context: {e}"))?;
         let surface = softbuffer::Surface::new(&context, window.clone())
             .map_err(|e| anyhow!("GDI surface: {e}"))?;
-        let app = self
-            .factory
-            .take()
-            .ok_or_else(|| anyhow!("Window already initialized"))?(&self.ctx);
+        let app =
+            self.factory
+                .take()
+                .ok_or_else(|| anyhow!("Window already initialized"))?(&self.ctx, brand);
         self.root = Some(Root {
             window: window.clone(),
             surface,
@@ -270,7 +281,11 @@ impl ApplicationHandler<Wake> for Host {
         }
     }
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self.next.take_due(Instant::now())
+        if event_loop.exiting() {
+            return;
+        }
+        let now = Instant::now();
+        if self.next.take_due(now)
             && let Some(root) = &mut self.root
         {
             root.dirty = true;
@@ -280,11 +295,26 @@ impl ApplicationHandler<Wake> for Host {
                 root.logic(event_loop);
             }
         }
-        event_loop.set_control_flow(
-            self.next
-                .0
-                .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
-        );
+        let mut deadline = self.next.0;
+        if let Some(diagnostic) = &mut self.diagnostic
+            && let Some(root) = &self.root
+        {
+            match diagnostic.update(now, root) {
+                Ok(true) => event_loop.exit(),
+                Err(error) => self.fail(error, event_loop),
+                Ok(false) => {
+                    let due = diagnostic.deadline();
+                    deadline = Some(deadline.map_or(due, |next| next.min(due)));
+                }
+            }
+        }
+        if event_loop.exiting() {
+            // Winit's Win32 backend waits once after this callback before checking
+            // its exit flag. Give that final wait a zero timeout.
+            event_loop.set_control_flow(ControlFlow::Poll);
+        } else {
+            event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+        }
     }
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.ctx.set_request_repaint_callback(|_| {});
@@ -293,13 +323,13 @@ impl ApplicationHandler<Wake> for Host {
             && let Some(path) = std::env::var_os("SECOND_SCREEN_RENDER_METRICS")
         {
             let c = &root.counts;
-            let report = serde_json::json!({"backend":"egui_software_backend 0.0.2 -> CPU RGBA -> softbuffer Win32 GDI",
+            let report = serde_json::json!({"backend":BACKEND,
                 "logic":c.logic,"layout":c.layout,"raster":c.raster,"present":c.present});
             let _ = std::fs::write(path, report.to_string());
         }
     }
 }
-pub fn run(factory: Factory) -> Result<()> {
+pub fn run(factory: Factory, diagnostic_report: Option<PathBuf>) -> Result<()> {
     let event_loop = EventLoop::<Wake>::with_user_event().build()?;
     let proxy = event_loop.create_proxy();
     let ctx = egui::Context::default();
@@ -316,6 +346,7 @@ pub fn run(factory: Factory) -> Result<()> {
         root: None,
         next: Deadline::default(),
         error: None,
+        diagnostic: diagnostic_report.map(diagnostic::Diagnostic::new),
     };
     event_loop.run_app(&mut host)?;
     if let Some(error) = host.error {

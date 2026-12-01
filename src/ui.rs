@@ -7,19 +7,39 @@ use crate::{
 };
 use egui::{Color32, RichText};
 
-pub const BACKGROUND: Color32 = Color32::from_rgb(11, 20, 30);
+pub const BACKGROUND: Color32 = Color32::from_rgb(13, 21, 34);
+const LIGHT_BACKGROUND: Color32 = Color32::from_rgb(245, 247, 252);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Connect,
+    Settings,
+    About,
+}
+
+pub fn brand(ctx: &egui::Context) -> anyhow::Result<(image::RgbaImage, egui::TextureHandle)> {
+    let pixels =
+        image::load_from_memory(include_bytes!("../assets/SecondScreen.png"))?.into_rgba8();
+    let image = egui::ColorImage::from_rgba_unmultiplied(
+        [pixels.width() as usize, pixels.height() as usize],
+        pixels.as_raw(),
+    );
+    let texture = ctx.load_texture("SecondScreen icon", image, egui::TextureOptions::LINEAR);
+    Ok((pixels, texture))
+}
+
 fn accent(ui: &egui::Ui) -> Color32 {
     if ui.visuals().dark_mode {
-        Color32::from_rgb(106, 229, 189)
+        Color32::from_rgb(171, 201, 255)
     } else {
-        Color32::from_rgb(7, 105, 79)
+        Color32::from_rgb(38, 77, 144)
     }
 }
 fn muted(ui: &egui::Ui) -> Color32 {
     if ui.visuals().dark_mode {
-        Color32::from_rgb(168, 188, 204)
+        Color32::from_rgb(178, 194, 215)
     } else {
-        Color32::from_rgb(66, 90, 96)
+        Color32::from_rgb(73, 92, 121)
     }
 }
 fn warning(ui: &egui::Ui) -> Color32 {
@@ -50,20 +70,25 @@ pub fn apply_theme(ctx: &egui::Context, theme: Theme) {
     match theme {
         Theme::Dark => {
             style.visuals.panel_fill = BACKGROUND;
-            style.visuals.override_text_color = Some(Color32::from_rgb(230, 240, 247));
-            style.visuals.window_fill = Color32::from_rgb(18, 34, 49);
-            style.visuals.extreme_bg_color = Color32::from_rgb(8, 16, 24);
-            style.visuals.selection.bg_fill = Color32::from_rgb(30, 95, 83);
-            style.visuals.widgets.active.bg_fill = Color32::from_rgb(35, 87, 77);
+            style.visuals.override_text_color = Some(Color32::from_rgb(232, 239, 251));
+            style.visuals.window_fill = Color32::from_rgb(21, 33, 54);
+            style.visuals.extreme_bg_color = Color32::from_rgb(9, 15, 26);
+            style.visuals.selection.bg_fill = Color32::from_rgb(42, 63, 101);
+            style.visuals.selection.stroke.color = Color32::from_rgb(195, 216, 255);
+            style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(32, 46, 70);
+            style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(32, 46, 70);
+            style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(48, 66, 98);
+            style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(48, 66, 98);
+            style.visuals.widgets.active.bg_fill = Color32::from_rgb(50, 75, 120);
         }
         Theme::Light => {
-            style.visuals.panel_fill = Color32::from_rgb(243, 248, 246);
-            style.visuals.override_text_color = Some(Color32::from_rgb(24, 48, 53));
+            style.visuals.panel_fill = LIGHT_BACKGROUND;
+            style.visuals.override_text_color = Some(Color32::from_rgb(25, 41, 66));
             style.visuals.window_fill = Color32::WHITE;
-            style.visuals.extreme_bg_color = Color32::from_rgb(229, 239, 235);
-            style.visuals.selection.bg_fill = Color32::from_rgb(178, 224, 207);
-            style.visuals.selection.stroke.color = Color32::from_rgb(18, 65, 49);
-            style.visuals.widgets.active.bg_fill = Color32::from_rgb(182, 219, 205);
+            style.visuals.extreme_bg_color = Color32::from_rgb(229, 236, 248);
+            style.visuals.selection.bg_fill = Color32::from_rgb(218, 230, 255);
+            style.visuals.selection.stroke.color = Color32::from_rgb(31, 65, 122);
+            style.visuals.widgets.active.bg_fill = Color32::from_rgb(203, 221, 255);
         }
     }
     style.spacing.item_spacing = egui::vec2(12.0, 10.0);
@@ -102,23 +127,54 @@ pub fn preferences(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
     before != (settings.language, settings.theme)
 }
 
-pub fn header(ctx: &egui::Context, tab: &mut u8, language: Language) {
+pub fn header(
+    ctx: &egui::Context,
+    brand: &egui::TextureHandle,
+    page: &mut Page,
+    language: Language,
+) {
     egui::TopBottomPanel::top("header")
         .frame(
             egui::Frame::new()
-                .fill(ctx.style().visuals.panel_fill)
-                .inner_margin(20.0),
+                .fill(ctx.style().visuals.window_fill)
+                .inner_margin(egui::Margin::symmetric(24, 16)),
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("SecondScreen").size(25.0).strong());
+                ui.add(egui::Image::new(brand).fit_to_exact_size(egui::vec2(34.0, 34.0)));
+                ui.label(RichText::new("SecondScreen").size(22.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.selectable_value(tab, 2, tr(language, "About"));
-                    ui.selectable_value(tab, 1, tr(language, "Settings"));
-                    ui.selectable_value(tab, 0, tr(language, "Connect"));
+                    ui.selectable_value(page, Page::About, tr(language, "About"));
+                    ui.selectable_value(page, Page::Settings, tr(language, "Settings"));
+                    ui.selectable_value(page, Page::Connect, tr(language, "Connect"));
                 });
             });
         });
+}
+
+pub fn content(ctx: &egui::Context, add_contents: impl FnOnce(&mut egui::Ui)) {
+    egui::CentralPanel::default()
+        .frame(
+            egui::Frame::new()
+                .fill(ctx.style().visuals.panel_fill)
+                .inner_margin(28.0),
+        )
+        .show(ctx, |surface| {
+            egui::ScrollArea::vertical().show(surface, add_contents);
+        });
+}
+
+pub fn startup(ctx: &egui::Context, brand: &egui::TextureHandle, language: Language) {
+    egui::CentralPanel::default().show(ctx, |ui| {
+        let stack_height = 164.0;
+        ui.add_space(((ui.available_height() - stack_height) / 2.0).max(0.0));
+        ui.vertical_centered(|ui| {
+            ui.add(egui::Image::new(brand).fit_to_exact_size(egui::vec2(86.0, 86.0)));
+            ui.add_space(8.0);
+            ui.label(RichText::new("SecondScreen").size(31.0).strong());
+            note(ui, tr(language, "Starting…"));
+        });
+    });
 }
 
 #[derive(Clone, Copy)]
@@ -458,7 +514,7 @@ mod tests {
                             ctx.style().visuals.panel_fill,
                             match requested {
                                 Theme::Dark => BACKGROUND,
-                                Theme::Light => Color32::from_rgb(243, 248, 246),
+                                Theme::Light => LIGHT_BACKGROUND,
                             }
                         );
                     },

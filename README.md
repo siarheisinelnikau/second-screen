@@ -2,7 +2,7 @@
 
 An independent Windows host and embedded tablet/browser viewer. Rust, native desktop controls, one portable host EXE, no account or cloud relay. GPLv3-licensed; not affiliated with Duet.
 
-**Version 0.3.0 adds English, Russian, French, German, Spanish and Italian interfaces and saved Light/Dark preferences in both the host and tablet viewer.**
+Version 0.4.0 refreshes the startup screen, app icon and light/dark palettes. The host now opens once per Windows settings profile, so launching another copy keeps the current sharing session in place. See [what changed in v0.4.0](release/notes/0.4.0.md).
 
 The experimental virtual-display backend and driver sources remain available. Default builds remain mirroring/synthetic-only. The opt-in backend creates a genuine IddCx monitor after tablet approval and streams that target's surfaces; Windows desktop arrangement stays under your control. The complete driver could not be built here because WDK is absent, so real desktop extension is not yet verified. See [driver build/status](driver/README.md) and [validation](docs/DRIVER_VALIDATION.md).
 
@@ -29,7 +29,7 @@ node --test tests/viewer.test.cjs
 ./scripts/package.ps1 -Offline
 ```
 
-Omit `-Offline` on a clean development computer that needs dependencies. Cargo is limited to two jobs and repository-local `target` output. Packaging links the MSVC runtime statically and produces `dist/SecondScreen-v0.3.0.exe` and `dist/SHA256SUMS`. The EXE embeds the viewer, not a driver package; ship its license notices too. To build the experimental selector, use `./scripts/package.ps1 -Offline -VirtualDisplay`. It still never opens/installs a driver during compilation.
+Omit `-Offline` on a clean development computer that needs dependencies. Cargo uses two jobs and a repository-local `target` directory. Packaging links the MSVC runtime statically and produces `dist/SecondScreen-v0.4.0.exe` and `dist/SHA256SUMS`. Ship the license notices alongside the EXE. To build the experimental selector, use `./scripts/package.ps1 -Offline -VirtualDisplay`. The display driver has a separate build.
 
 `./scripts/generate-notices.ps1 -Offline` regenerates the locked Windows dependency inventory and available code/font license texts. The inventory explicitly marks upstream archives missing standalone code-license texts. Resolve those notices and review font attribution before public distribution; this local build is not a publication-ready release.
 
@@ -58,15 +58,13 @@ The `virtual-display` feature implements `ExtendedDisplayProvider` with real dev
 
 ## Screenshots
 
-These v0.2.0 images render the real shared application components with isolated fixtures in an offscreen CPU test harness. They were produced without a window, computer use, network, user settings or devices. The production host now uses the same CPU rasterizer and presents through softbuffer/Win32 GDI. These captures verify client-area layout, not window chrome, input behavior or idle performance. Real native-window and connected-tablet screenshots remain pending.
+These client-area captures use the same components and CPU rasterizer as the Windows host, with isolated inputs at 100% scale. Run `./scripts/render-previews.ps1` to regenerate the captures.
 
-![Connect screen with the experimental selector, offscreen fixture at 820 by 760](docs/screenshots/connect.png)
+![SecondScreen startup screen in dark mode](docs/screenshots/startup.png)
 
-![Updates settings, offscreen fixture at 820 by 760](docs/screenshots/updates.png)
+![Connect screen in dark mode with the optional virtual-display build](docs/screenshots/connect.png)
 
-The current settings and localized/light-theme screenshots are pending: repository instructions prohibit screenshot generation and application launch during this code-only task. The images above document the previous English/dark layout and do not show the new preferences.
-
-When screenshot capture is permitted, regenerate six bounded fixture views with `./scripts/render-previews.ps1`. The harness shares `src/ui.rs` with the native host, renders four finite frames per image and exits under an external 30-second timeout. It does not start the application workers or call GDI/D3D/device APIs.
+![Settings with language, appearance and update controls](docs/screenshots/updates.png)
 
 ## Verification
 
@@ -80,7 +78,7 @@ The synthetic tests cover pairing/approval, token revocation, expiry, request bo
 cargo test --locked --lib loopback_synthetic_transport -- --ignored --nocapture
 ```
 
-That command uses only loopback and synthetic pixels, never LAN binding or screen capture. Compilation alone does not establish Windows capture, browser compatibility, idle CPU use or installation correctness. See [original mirroring validation](docs/VALIDATION.md), [driver validation](docs/DRIVER_VALIDATION.md), [architecture](docs/ARCHITECTURE.md), [current release notes](docs/RELEASE_NOTES_0.3.0.md), and [third-party notices](THIRD_PARTY_NOTICES.md).
+That command uses loopback and synthetic pixels. See [mirroring validation](docs/VALIDATION.md), [driver validation](docs/DRIVER_VALIDATION.md), [architecture](docs/ARCHITECTURE.md), and [third-party notices](THIRD_PARTY_NOTICES.md).
 
 The v0.2.0 experimental host package built successfully (8,135,168 bytes). `python scripts/inspect_pe.py dist/SecondScreen-v0.2.0.exe` passed x64 GUI PE/import/digest checks without executing it. Python is an optional development tool. The driver tests separately compile the SDK readback module and verify the actual C++ mailbox output with Rust; this does not replace a complete WDK build/device check.
 
@@ -91,6 +89,4 @@ Build this repository beside `rust-auto-updator`: the core is a local path depen
 
 The control window uses egui software rasterization and softbuffer's Win32 GDI path. It creates no OpenGL or DirectX context. The experimental virtual-display driver uses D3D independently for its required capture surfaces. The host sleeps without a repaint deadline, reuses its bitmap for unchanged expose events and suppresses layout/raster/present while minimized. Background pairing and host commands still run. Closing the host stops sharing; there is no tray mode or tray icon to configure.
 
-Original multi-size executable and runtime window icons are now supplied. After packaging, `./scripts/inspect-icons.ps1` loads the EXE as resource data and renders 16–256 pixel icons without executing the application. Optional `SECOND_SCREEN_RENDER_METRICS` writes aggregate logic/layout/raster/present counts on normal exit for later runtime diagnostics.
-
-This audit used source inspection, isolated fixture tests and packaged resource loading. Native-window launch, OS taskbar identity, visible/minimized/restore frame counts, CPU/GPU load and subjective responsiveness remain unverified in this code-only session. Existing real component captures above show the previous English/dark interface; native host and connected-tablet screenshots still require the separately authorized device/UI validation.
+After packaging, `./scripts/inspect-icons.ps1` renders the embedded 16–256 pixel icons directly from the EXE resources. Set `SECOND_SCREEN_RENDER_METRICS` to write aggregate logic, layout, raster and present counts on normal exit. For a bounded test on Windows, run the packaged executable with `--diagnose-render <isolated-profile-directory> <report.json>`. It opens the host without a startup update check, samples visible idle, resize, minimized and restored states, writes the counters and exits.

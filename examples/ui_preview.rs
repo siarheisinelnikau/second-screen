@@ -1,8 +1,9 @@
 //! Bounded offscreen rendering of real UI components. No window, app workers or I/O beyond PNGs.
 use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 use second_screen::{
-    settings::Settings,
-    ui::{self, HostView, UpdateView},
+    i18n::Language,
+    settings::{Settings, Theme},
+    ui::{self, HostView, Page, UpdateView},
 };
 use std::{
     path::PathBuf,
@@ -19,24 +20,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (name, width, height, scenario) in [
         ("connect", 820, 760, 0),
         ("pairing", 820, 760, 1),
-        ("updates", 820, 760, 2),
+        ("settings", 820, 760, 2),
         ("connect-narrow", 640, 640, 0),
         ("extend-setup", 820, 760, 3),
         ("driver-missing", 820, 760, 4),
+        ("startup", 820, 760, 5),
+        ("settings-light", 640, 640, 6),
     ] {
         let ctx = egui::Context::default();
-        ui::apply_theme(&ctx, Default::default());
+        let (_, brand) = ui::brand(&ctx)?;
         let mut renderer = EguiSoftwareRender::new(ColorFieldOrder::Rgba);
         let mut pixels = vec![[0u8; 4]; width * height];
         let mut settings = Settings {
             bind_ip: "192.168.1.20".into(),
             ..Default::default()
         };
+        if scenario == 6 {
+            settings.language = Language::German;
+            settings.theme = Theme::Light;
+        }
+        ui::apply_theme(&ctx, settings.theme);
         let mut trusted = false;
-        if scenario >= 3 {
+        if scenario == 3 || scenario == 4 {
             settings.stream.source = second_screen::capture::SourceKind::VirtualDisplay;
         }
-        let mut tab = if scenario == 2 { 1 } else { 0 };
+        let show_settings = scenario == 2 || scenario == 6;
+        let mut page = if show_settings {
+            Page::Settings
+        } else {
+            Page::Connect
+        };
         let mut host = HostView {
             address: "http://192.168.1.20:7420".into(),
             code: "7K3M9R2AX4".into(),
@@ -48,7 +61,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             host.error = Some("SecondScreen virtual-display driver is not installed. See the driver build guide; this app never installs it.".into());
         }
         let update = UpdateView {
-            message: "No release check yet. The repository may not be published.".into(),
+            message: second_screen::i18n::tr(
+                settings.language,
+                "You have the latest published stable version.",
+            )
+            .into(),
             busy: false,
             available: None,
             progress: None,
@@ -69,35 +86,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ..Default::default()
                 },
                 |ctx| {
-                    ui::header(ctx, &mut tab, settings.language);
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::new().fill(ui::BACKGROUND).inner_margin(24.0))
-                        .show(ctx, |surface| {
-                            egui::ScrollArea::vertical().show(surface, |surface| {
-                                if scenario == 2 {
-                                    ui::preferences(surface, &mut settings);
-                                    ui::updates(
-                                        surface,
-                                        &mut settings.startup_updates,
-                                        &update,
-                                        settings.language,
-                                    );
+                    if scenario == 5 {
+                        ui::startup(ctx, &brand, settings.language);
+                        return;
+                    }
+                    ui::header(ctx, &brand, &mut page, settings.language);
+                    ui::content(ctx, |surface| {
+                        if show_settings {
+                            ui::preferences(surface, &mut settings);
+                            ui::updates(
+                                surface,
+                                &mut settings.startup_updates,
+                                &update,
+                                settings.language,
+                            );
+                        } else {
+                            ui::connect(
+                                surface,
+                                &mut settings,
+                                &mut trusted,
+                                if scenario == 1 || scenario == 4 {
+                                    Some(&host)
                                 } else {
-                                    ui::connect(
-                                        surface,
-                                        &mut settings,
-                                        &mut trusted,
-                                        if scenario == 1 || scenario == 4 {
-                                            Some(&host)
-                                        } else {
-                                            None
-                                        },
-                                        false,
-                                        "",
-                                    );
-                                }
-                            });
-                        });
+                                    None
+                                },
+                                false,
+                                "",
+                            );
+                        }
+                    });
                 },
             );
             let primitives = ctx.tessellate(result.shapes, result.pixels_per_point);
@@ -119,10 +136,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     std::fs::write(
         output.join("capture.txt"),
-        "Real SecondScreen ui components; isolated fixtures; 1x scale; CPU fallback rasterizer; no window or production OpenGL presentation. Four frames per image. Native parity, idle/hidden behavior and interactions are unverified.\n",
+        "SecondScreen UI components with isolated fixtures at 1x scale. Four frames per image through the production CPU rasterizer. No native window, GDI presentation, network or devices.\n",
     )?;
     println!(
-        "Saved six offscreen component captures to {} in {:?}",
+        "Saved offscreen component captures to {} in {:?}",
         output.display(),
         started.elapsed()
     );
