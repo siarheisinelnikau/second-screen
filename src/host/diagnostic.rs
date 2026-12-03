@@ -4,12 +4,14 @@ use super::{Counts, Presentation, Root};
 use std::{
     io::{BufWriter, Write},
     path::PathBuf,
+    process::{Child, Command},
     time::{Duration, Instant},
 };
 use winit::dpi::PhysicalSize;
 
 const IDLE: Duration = Duration::from_secs(5);
 const SETTLE: Duration = Duration::from_secs(1);
+const REOPEN_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_CAPTURE_FRAMES: usize = 96;
 
 enum Phase {
@@ -21,9 +23,11 @@ enum Phase {
     MinimizedIdle,
     Restore,
     RestoredIdle,
+    VisibleActivation,
 }
 
 pub(super) struct Diagnostic {
+    profile: PathBuf,
     report: PathBuf,
     phase: Phase,
     start: Instant,
@@ -32,12 +36,22 @@ pub(super) struct Diagnostic {
     results: Vec<serde_json::Value>,
     first_splash: Option<Instant>,
     first_interactive: Option<Instant>,
+    startup_visible_ms: u128,
+    startup_skipped: bool,
     skip_requested: bool,
     skip_at: Option<Instant>,
     skipped: bool,
     capture_dir: Option<PathBuf>,
     captures: Vec<Capture>,
     capture_finished: bool,
+    reopen: Option<Reopen>,
+    secondary: Option<Child>,
+}
+
+#[derive(Clone, Copy)]
+enum Reopen {
+    Minimized,
+    Hidden,
 }
 
 struct Capture {
@@ -48,9 +62,15 @@ struct Capture {
 }
 
 impl Diagnostic {
-    pub(super) fn new(report: PathBuf) -> Self {
+    pub(super) fn new(profile: PathBuf, report: PathBuf) -> Self {
         let start = Instant::now();
+        let reopen = match std::env::var("SECOND_SCREEN_DIAGNOSTIC_ACTIVATE").as_deref() {
+            Ok("minimized") => Some(Reopen::Minimized),
+            Ok("hidden") => Some(Reopen::Hidden),
+            _ => None,
+        };
         Self {
+            profile,
             report,
             phase: Phase::Startup,
             start,
@@ -59,12 +79,16 @@ impl Diagnostic {
             results: Vec::new(),
             first_splash: None,
             first_interactive: None,
+            startup_visible_ms: 0,
+            startup_skipped: false,
             skip_requested: std::env::var_os("SECOND_SCREEN_DIAGNOSTIC_SKIP_SPLASH").is_some(),
             skip_at: None,
             skipped: false,
             capture_dir: std::env::var_os("SECOND_SCREEN_DIAGNOSTIC_CAPTURES").map(PathBuf::from),
             captures: Vec::new(),
-            capture_finished: false,
+            capture_finished: reopen.is_some(),
+            reopen,
+            secondary: None,
         }
     }
 
@@ -127,6 +151,8 @@ impl Diagnostic {
             self.skipped = root.dismiss_splash();
         }
         if matches!(self.phase, Phase::Startup) && root.cleanup_done {
+            self.startup_visible_ms = self.visible_ms();
+            self.startup_skipped = self.skipped;
             self.sample("startup", now, root);
             self.advance(Phase::Warmup, now, SETTLE);
         }
@@ -151,7 +177,11 @@ impl Diagnostic {
             }
             Phase::Resize => {
                 self.sample("resize", now, root);
-                root.window.set_minimized(true);
+                if matches!(self.reopen, Some(Reopen::Hidden)) {
+                    root.window.set_visible(false);
+                } else {
+                    root.window.set_minimized(true);
+                }
                 self.advance(Phase::Minimize, now, SETTLE);
             }
             Phase::Minimize => {
@@ -159,33 +189,90 @@ impl Diagnostic {
                 self.advance(Phase::MinimizedIdle, now, IDLE);
             }
             Phase::MinimizedIdle => {
-                self.sample("minimized_idle", now, root);
-                root.window.set_minimized(false);
-                self.advance(Phase::Restore, now, SETTLE);
+                let state = match self.reopen {
+                    Some(Reopen::Hidden) => "hidden_idle",
+                    _ => "minimized_idle",
+                };
+                self.sample(state, now, root);
+                if self.reopen.is_some() {
+                    self.first_splash = None;
+                    self.first_interactive = None;
+                    self.skipped = false;
+                    self.capture_finished = false;
+                    self.launch_secondary()?;
+                    self.advance(Phase::Restore, now, REOPEN_TIMEOUT);
+                } else {
+                    root.window.set_minimized(false);
+                    self.advance(Phase::Restore, now, SETTLE);
+                }
             }
             Phase::Restore => {
+                if self.reopen.is_some() {
+                    self.check_secondary()?;
+                }
                 self.sample("restore", now, root);
                 self.advance(Phase::RestoredIdle, now, IDLE);
             }
             Phase::RestoredIdle => {
                 self.sample("restored_idle", now, root);
-                self.write_captures()?;
-                let visible_ms = self
-                    .first_splash
-                    .zip(self.first_interactive)
-                    .map_or(0, |(start, end)| end.duration_since(start).as_millis());
-                let report = serde_json::json!({
-                    "pid": std::process::id(),
-                    "backend": super::BACKEND,
-                    "splash_visible_ms": visible_ms,
-                    "splash_skipped": self.skipped,
-                    "samples": self.results,
-                });
-                std::fs::write(&self.report, serde_json::to_vec_pretty(&report)?)?;
-                return Ok(true);
+                if self.reopen.is_none() {
+                    return self.finish();
+                }
+                self.launch_secondary()?;
+                self.advance(Phase::VisibleActivation, now, REOPEN_TIMEOUT);
+            }
+            Phase::VisibleActivation => {
+                self.check_secondary()?;
+                self.sample("visible_activation", now, root);
+                return self.finish();
             }
         }
         Ok(false)
+    }
+
+    fn launch_secondary(&mut self) -> anyhow::Result<()> {
+        self.secondary = Some(
+            Command::new(std::env::current_exe()?)
+                .env("LOCALAPPDATA", &self.profile)
+                .spawn()?,
+        );
+        Ok(())
+    }
+
+    fn check_secondary(&mut self) -> anyhow::Result<()> {
+        let Some(mut secondary) = self.secondary.take() else {
+            anyhow::bail!("Missing second launch");
+        };
+        match secondary.try_wait()? {
+            Some(status) if status.success() => Ok(()),
+            Some(status) => anyhow::bail!("Second launch failed: {status}"),
+            None => {
+                secondary.kill()?;
+                secondary.wait()?;
+                anyhow::bail!("Second launch did not exit")
+            }
+        }
+    }
+
+    fn visible_ms(&self) -> u128 {
+        self.first_splash
+            .zip(self.first_interactive)
+            .map_or(0, |(start, end)| end.duration_since(start).as_millis())
+    }
+
+    fn finish(&self) -> anyhow::Result<bool> {
+        self.write_captures()?;
+        let report = serde_json::json!({
+            "pid": std::process::id(),
+            "backend": super::BACKEND,
+            "splash_visible_ms": self.startup_visible_ms,
+            "splash_skipped": self.startup_skipped,
+            "reopen_splash_visible_ms": self.reopen.map(|_| self.visible_ms()),
+            "reopen_splash_skipped": self.reopen.map(|_| self.skipped),
+            "samples": self.results,
+        });
+        std::fs::write(&self.report, serde_json::to_vec_pretty(&report)?)?;
+        Ok(true)
     }
 
     fn write_captures(&self) -> anyhow::Result<()> {
@@ -233,11 +320,15 @@ impl Diagnostic {
             "elapsed_ms": now.duration_since(self.start).as_millis(),
             "drawable": root.drawable(),
             "minimized": root.window.is_minimized(),
+            "visible": root.window.is_visible(),
+            "focused": root.window.has_focus(),
             "logic": counts.logic - self.previous.logic,
             "layout": counts.layout - self.previous.layout,
             "raster": counts.raster - self.previous.raster,
             "present": counts.present - self.previous.present,
             "splash": counts.splash - self.previous.splash,
+            "activations": counts.activations - self.previous.activations,
+            "reopens": counts.reopens - self.previous.reopens,
         }));
         self.previous = counts;
     }

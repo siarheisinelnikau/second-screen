@@ -2,6 +2,7 @@
 //! Unchanged expose events reuse the retained bitmap; minimized windows run logic only.
 mod diagnostic;
 
+use crate::instance;
 use anyhow::{Result, anyhow, ensure};
 use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 use std::{
@@ -25,6 +26,7 @@ pub trait Application {
     fn close_requested(&self) -> bool;
     fn presented(&mut self, now: Instant) -> Presentation;
     fn dismiss_splash(&mut self) -> bool;
+    fn reopen(&mut self, ctx: &egui::Context);
 }
 
 #[derive(Clone, Copy)]
@@ -42,6 +44,8 @@ struct Counts {
     raster: u64,
     present: u64,
     splash: u64,
+    activations: u64,
+    reopens: u64,
 }
 struct Root {
     window: Arc<Window>,
@@ -60,6 +64,26 @@ struct Root {
     counts: Counts,
 }
 impl Root {
+    #[cfg(windows)]
+    fn activate(&mut self, requests: u64) {
+        self.counts.activations += requests;
+        let hidden = self.window.is_visible() == Some(false);
+        let minimized = self.window.is_minimized() == Some(true);
+        if hidden || minimized {
+            self.counts.reopens += 1;
+            self.app.reopen(&self.ctx);
+            self.dirty = true;
+            if hidden {
+                self.window.set_visible(true);
+            }
+            if minimized {
+                self.window.set_minimized(false);
+            }
+            self.window.request_redraw();
+        }
+        instance::Activation::focus(&self.window);
+    }
+
     fn drawable(&self) -> bool {
         let size = self.window.inner_size();
         !self.occluded
@@ -190,22 +214,28 @@ struct Host {
     next: Deadline,
     error: Option<anyhow::Error>,
     diagnostic: Option<diagnostic::Diagnostic>,
+    #[cfg(windows)]
+    activation_class: String,
+    #[cfg(windows)]
+    pending_activation: std::rc::Rc<std::cell::Cell<u64>>,
 }
 impl Host {
     fn create(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
         let (icon, brand) = second_screen::ui::brand(&self.ctx)?;
         let (width, height) = icon.dimensions();
         let icon = winit::window::Icon::from_rgba(icon.into_raw(), width, height)?;
-        let window = Arc::new(
-            event_loop.create_window(
-                Window::default_attributes()
-                    .with_title("SecondScreen")
-                    .with_window_icon(Some(icon.clone()))
-                    .with_visible(false)
-                    .with_inner_size(winit::dpi::LogicalSize::new(820.0, 760.0))
-                    .with_min_inner_size(winit::dpi::LogicalSize::new(640.0, 540.0)),
-            )?,
-        );
+        let attributes = Window::default_attributes()
+            .with_title("SecondScreen")
+            .with_window_icon(Some(icon.clone()))
+            .with_visible(false)
+            .with_inner_size(winit::dpi::LogicalSize::new(820.0, 760.0))
+            .with_min_inner_size(winit::dpi::LogicalSize::new(640.0, 540.0));
+        #[cfg(windows)]
+        let attributes = {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attributes.with_class_name(self.activation_class.clone())
+        };
+        let window = Arc::new(event_loop.create_window(attributes)?);
         // winit's generic icon config assigns ICON_SMALL only on Windows.
         // Explicitly assign ICON_BIG for taskbar and Alt+Tab identity as well.
         #[cfg(windows)]
@@ -314,6 +344,13 @@ impl ApplicationHandler<Wake> for Host {
         if event_loop.exiting() {
             return;
         }
+        #[cfg(windows)]
+        if let Some(root) = &mut self.root {
+            let requests = self.pending_activation.take();
+            if requests != 0 {
+                root.activate(requests);
+            }
+        }
         let now = Instant::now();
         if self.next.take_due(now)
             && let Some(root) = &mut self.root
@@ -403,8 +440,35 @@ pub fn animations_enabled() -> bool {
     }
 }
 
-pub fn run(factory: Factory, diagnostic_report: Option<PathBuf>) -> Result<()> {
-    let event_loop = EventLoop::<Wake>::with_user_event().build()?;
+pub fn run(
+    factory: Factory,
+    diagnostic_paths: Option<(PathBuf, PathBuf)>,
+    primary: &instance::Primary,
+) -> Result<()> {
+    let mut builder = EventLoop::<Wake>::with_user_event();
+    #[cfg(windows)]
+    let pending_activation = {
+        use std::{cell::Cell, rc::Rc};
+        use windows_sys::Win32::UI::WindowsAndMessaging::MSG;
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+
+        let pending = Rc::new(Cell::new(0_u64));
+        let native_pending = pending.clone();
+        let id = primary.activation.message_id();
+        builder.with_msg_hook(move |message| {
+            // SAFETY: Winit passes a live MSG for the duration of this callback.
+            let message = unsafe { &*message.cast::<MSG>() };
+            if instance::Activation::matches_message(id, message) {
+                native_pending.set(native_pending.get().saturating_add(1));
+                return true;
+            }
+            false
+        });
+        pending
+    };
+    #[cfg(not(windows))]
+    let _ = primary;
+    let event_loop = builder.build()?;
     let proxy = event_loop.create_proxy();
     let ctx = egui::Context::default();
     ctx.set_request_repaint_callback(move |info| {
@@ -420,7 +484,12 @@ pub fn run(factory: Factory, diagnostic_report: Option<PathBuf>) -> Result<()> {
         root: None,
         next: Deadline::default(),
         error: None,
-        diagnostic: diagnostic_report.map(diagnostic::Diagnostic::new),
+        diagnostic: diagnostic_paths
+            .map(|(profile, report)| diagnostic::Diagnostic::new(profile, report)),
+        #[cfg(windows)]
+        activation_class: primary.activation.class_name.clone(),
+        #[cfg(windows)]
+        pending_activation,
     };
     event_loop.run_app(&mut host)?;
     if let Some(error) = host.error {

@@ -22,17 +22,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SPLASH_DURATION: Duration = Duration::from_millis(1280);
+const SPLASH_DURATION: Duration = Duration::from_millis(1800);
 const SPLASH_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 
 struct Splash {
-    backdrop: egui::TextureHandle,
     first_present: Option<Instant>,
     progress: f32,
 }
 
 pub(super) struct Startup {
     brand: egui::TextureHandle,
+    backdrop: Option<egui::TextureHandle>,
+    animation_override: Option<bool>,
     splash: Option<Splash>,
     app: App,
 }
@@ -43,7 +44,7 @@ impl Startup {
         brand: egui::TextureHandle,
         path: PathBuf,
         allow_startup_update: bool,
-        animations_enabled: bool,
+        animation_override: Option<bool>,
     ) -> Self {
         let (mut settings, message) = match settings::load(&path) {
             Ok(s) => (s, Message::default()),
@@ -63,18 +64,34 @@ impl Startup {
             settings.startup_updates = false;
         }
         ui::apply_theme(ctx, settings.theme);
-        let show_splash = settings.show_splash_on_launch && animations_enabled;
         // Workers start now and can make progress while the illustration runs.
         let app = App::new(ctx, path, settings, message);
-        let splash = show_splash
-            .then(|| splash::backdrop(ctx).ok())
-            .flatten()
-            .map(|backdrop| Splash {
-                backdrop,
+        let mut startup = Self {
+            brand,
+            backdrop: None,
+            animation_override,
+            splash: None,
+            app,
+        };
+        startup.begin_splash(ctx);
+        startup
+    }
+
+    fn begin_splash(&mut self, ctx: &egui::Context) {
+        self.splash = None;
+        if self.app.settings.show_splash_on_launch
+            && self
+                .animation_override
+                .unwrap_or_else(host::animations_enabled)
+        {
+            if self.backdrop.is_none() {
+                self.backdrop = splash::backdrop(ctx).ok();
+            }
+            self.splash = self.backdrop.as_ref().map(|_| Splash {
                 first_present: None,
                 progress: 0.0,
             });
-        Self { brand, splash, app }
+        }
     }
 }
 
@@ -96,7 +113,7 @@ impl host::Application for Startup {
         {
             self.splash = None;
         }
-        if let Some(scene) = &mut self.splash {
+        if let (Some(scene), Some(backdrop)) = (&mut self.splash, &self.backdrop) {
             let elapsed = scene
                 .first_present
                 .map_or(Duration::ZERO, |start| start.elapsed());
@@ -107,7 +124,7 @@ impl host::Application for Startup {
             splash::paint(
                 ctx,
                 &self.brand,
-                &scene.backdrop,
+                backdrop,
                 self.app.settings.language,
                 scene.progress,
             );
@@ -129,6 +146,10 @@ impl host::Application for Startup {
 
     fn dismiss_splash(&mut self) -> bool {
         self.splash.take().is_some()
+    }
+
+    fn reopen(&mut self, ctx: &egui::Context) {
+        self.begin_splash(ctx);
     }
 }
 
@@ -363,7 +384,7 @@ mod tests {
             settings::save(&path, &settings).unwrap();
             let ctx = egui::Context::default();
             let (_, brand) = ui::brand(&ctx).unwrap();
-            let mut startup = Startup::new(&ctx, brand, path.clone(), false, animations);
+            let mut startup = Startup::new(&ctx, brand, path.clone(), false, Some(animations));
             let shows = enabled && animations;
             assert_eq!(
                 matches!(
@@ -372,6 +393,8 @@ mod tests {
                 ),
                 shows
             );
+            assert_eq!(startup.dismiss_splash(), shows);
+            startup.reopen(&ctx);
             assert_eq!(startup.dismiss_splash(), shows);
             assert!(matches!(
                 startup.presented(Instant::now()),

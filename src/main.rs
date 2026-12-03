@@ -16,22 +16,23 @@ fn main() -> anyhow::Result<()> {
         }
         return Ok(());
     }
-    let (path, report) = match args.as_slice() {
+    let (path, diagnostic) = match args.as_slice() {
         [command, profile, report] if command == "--diagnose-render" => (
             PathBuf::from(profile).join("SecondScreen/settings.json"),
-            Some(PathBuf::from(report)),
+            Some((PathBuf::from(profile), PathBuf::from(report))),
         ),
         [command, ..] if command == "--diagnose-render" => {
             anyhow::bail!("Expected --diagnose-render <isolated-profile> <report.json>")
         }
         _ => (settings::path(), None),
     };
-    let Some(_primary) = instance::acquire(&path).context("Acquire SecondScreen profile lock")?
+    let Some(primary) = instance::acquire(&path, diagnostic.is_none())
+        .context("Acquire SecondScreen profile lock")?
     else {
         return Ok(());
     };
-    let allow_startup_update = report.is_none();
-    let diagnostic_motion = report.as_ref().and_then(|_| {
+    let allow_startup_update = diagnostic.is_none();
+    let diagnostic_motion = diagnostic.as_ref().and_then(|_| {
         match std::env::var("SECOND_SCREEN_DIAGNOSTIC_MOTION")
             .ok()
             .as_deref()
@@ -41,7 +42,6 @@ fn main() -> anyhow::Result<()> {
             _ => None,
         }
     });
-    let animations_enabled = diagnostic_motion.unwrap_or_else(host::animations_enabled);
     host::run(
         Box::new(move |ctx, brand| {
             Box::new(app::Startup::new(
@@ -49,9 +49,10 @@ fn main() -> anyhow::Result<()> {
                 brand,
                 path,
                 allow_startup_update,
-                animations_enabled,
+                diagnostic_motion,
             ))
         }),
-        report,
+        diagnostic,
+        &primary,
     )
 }

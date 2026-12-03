@@ -2,7 +2,7 @@
 
 An independent Windows host and embedded tablet/browser viewer. Rust, native desktop controls, one portable host EXE, no account or cloud relay. GPLv3-licensed; not affiliated with Duet.
 
-Version 0.4.2 animates a preview from the desktop to a tablet before opening Connect. See [what changed in v0.4.2](release/notes/0.4.2.md).
+Version 0.4.3 restores the existing window when you launch SecondScreen again and gives the desktop-to-tablet animation more time before opening Connect. See [what changed in v0.4.3](release/notes/0.4.3.md).
 
 The experimental virtual-display backend and driver sources remain available. Default builds remain mirroring/synthetic-only. The opt-in backend creates a genuine IddCx monitor after tablet approval and streams that target's surfaces; Windows desktop arrangement stays under your control. The complete driver could not be built here because WDK is absent, so real desktop extension is not yet verified. See [driver build/status](driver/README.md) and [validation](docs/DRIVER_VALIDATION.md).
 
@@ -29,7 +29,7 @@ node --test tests/viewer.test.cjs
 ./scripts/package.ps1 -Offline
 ```
 
-Omit `-Offline` on a clean development computer that needs dependencies. Cargo uses two jobs and a repository-local `target` directory. Packaging links the MSVC runtime statically and produces `dist/SecondScreen-v0.4.2.exe` and `dist/SHA256SUMS`. Ship the license notices alongside the EXE. To build the experimental selector, use `./scripts/package.ps1 -Offline -VirtualDisplay`. The display driver has a separate build.
+Omit `-Offline` on a clean development computer that needs dependencies. Cargo uses two jobs and a repository-local `target` directory. Packaging links the MSVC runtime statically and produces `dist/SecondScreen-v0.4.3.exe` and `dist/SHA256SUMS`. Ship the license notices alongside the EXE. To build the experimental selector, use `./scripts/package.ps1 -Offline -VirtualDisplay`. The display driver has a separate build.
 
 `./scripts/generate-notices.ps1 -Offline` regenerates the locked Windows dependency inventory and available code/font license texts. The inventory explicitly marks upstream archives missing standalone code-license texts. Resolve those notices and review font attribution before public distribution; this local build is not a publication-ready release.
 
@@ -44,7 +44,7 @@ Omit `-Offline` on a clean development computer that needs dependencies. Cargo u
 
 Open **Settings** to choose **Language** (English, Русский, Français, Deutsch, Español, Italiano) and **Appearance → Light / Dark**. Changes apply immediately and save automatically. The tablet viewer has matching language and appearance selectors above its pairing form; its choices are saved in that browser independently of the host. English and Dark remain the defaults for existing installations. No restart or re-pairing is required when changing either preference.
 
-Click, tap or press a key to skip the startup animation. Clear **Show splash screen on launch** in **Settings** to go straight to Connect on future launches. Windows reduced-motion settings also open Connect immediately. SecondScreen saves its splash preference separately from the startup update setting.
+Click, tap or press a key to skip the startup animation. **Show splash screen on launch** in **Settings** applies both when starting SecondScreen and when relaunching it from a shortcut or its EXE to reopen a minimized window. An already visible window is focused without replaying the animation. Clearing the setting or turning off animations in Windows opens the app immediately. SecondScreen saves its splash preference separately from the startup update setting.
 
 Connection settings are saved by **Save settings** and immediately when changing the startup-update toggle. Storage: `%LOCALAPPDATA%/SecondScreen/settings.json`. Tokens and pairing codes are never persisted. Stream changes apply on the next start. A browser reload requires pairing again.
 
@@ -91,4 +91,4 @@ Build this repository beside `rust-auto-updator`: the core is a local path depen
 
 The control window uses egui software rasterization and softbuffer's Win32 GDI path. It creates no OpenGL or DirectX context. The experimental virtual-display driver uses D3D independently for its required capture surfaces. The host sleeps without a repaint deadline, reuses its bitmap for unchanged expose events and suppresses layout/raster/present while minimized. Background pairing and host commands still run. Closing the host stops sharing; there is no tray mode or tray icon to configure.
 
-After packaging, `./scripts/inspect-icons.ps1` renders the embedded 16–256 pixel icons directly from the EXE resources. Set `SECOND_SCREEN_RENDER_METRICS` to write aggregate logic, layout, raster and present counts on normal exit. For a bounded test on Windows, run the packaged executable with `--diagnose-render <isolated-profile-directory> <report.json>`. It opens the host without a startup update check, samples visible idle, resize, minimized and restored states, writes the counters and exits.
+After packaging, `./scripts/inspect-icons.ps1` renders the embedded 16–256 pixel icons directly from the EXE resources. Set `SECOND_SCREEN_RENDER_METRICS` to write aggregate logic, layout, raster and present counts on normal exit. For a bounded test on Windows, run the packaged executable with `--diagnose-render <isolated-profile-directory> <report.json>`. It opens the host without a startup update check, samples visible idle, resize, minimized and restored states, writes the counters and exits. Set `SECOND_SCREEN_DIAGNOSTIC_ACTIVATE` to `minimized` or `hidden` to trigger an ordinary second process from that state and then once more while the window is visible.
