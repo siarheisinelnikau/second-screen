@@ -1,13 +1,16 @@
 //! Reactive egui CPU rasterization with softbuffer's Win32 GDI presenter.
 //! Unchanged expose events reuse the retained bitmap; minimized windows run logic only.
 mod diagnostic;
+#[cfg(windows)]
+mod placement;
 
 use crate::instance;
 use anyhow::{Result, anyhow, ensure};
 use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
+use second_screen::settings::Theme;
 use std::{
     num::NonZeroU32,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -19,6 +22,8 @@ use winit::{
 };
 
 const BACKEND: &str = "egui_software_backend 0.0.2 -> CPU RGBA -> softbuffer Win32 GDI";
+const MAX_BITMAP_PIXELS: u64 = 16_777_216;
+const MINIMUM_INNER_SIZE: [f64; 2] = [640.0, 540.0];
 
 pub trait Application {
     fn logic(&mut self, ctx: &egui::Context);
@@ -27,6 +32,7 @@ pub trait Application {
     fn presented(&mut self, now: Instant) -> Presentation;
     fn dismiss_splash(&mut self) -> bool;
     fn reopen(&mut self, ctx: &egui::Context);
+    fn theme(&self) -> Theme;
 }
 
 #[derive(Clone, Copy)]
@@ -61,17 +67,23 @@ struct Root {
     dirty: bool,
     cleanup_done: bool,
     occluded: bool,
+    theme: Theme,
+    #[cfg(windows)]
+    track_bounds: bool,
+    #[cfg(windows)]
+    placement: placement::Placement,
     counts: Counts,
 }
 impl Root {
     #[cfg(windows)]
-    fn activate(&mut self, requests: u64) {
+    fn activate(&mut self, requests: u64, event_loop: &ActiveEventLoop) {
         self.counts.activations += requests;
         let hidden = self.window.is_visible() == Some(false);
         let minimized = self.window.is_minimized() == Some(true);
         if hidden || minimized {
             self.counts.reopens += 1;
             self.app.reopen(&self.ctx);
+            self.track_bounds = false;
             self.dirty = true;
             if hidden {
                 self.window.set_visible(true);
@@ -79,6 +91,7 @@ impl Root {
             if minimized {
                 self.window.set_minimized(false);
             }
+            placement::Placement::keep_in_work_area(&self.window, event_loop);
             self.window.request_redraw();
         }
         instance::Activation::focus(&self.window);
@@ -142,7 +155,7 @@ impl Root {
         }
         let size = self.window.inner_size();
         ensure!(
-            u64::from(size.width) * u64::from(size.height) <= 16_777_216,
+            u64::from(size.width) * u64::from(size.height) <= MAX_BITMAP_PIXELS,
             "UI bitmap exceeds the 16-megapixel allocation limit"
         );
         egui_winit::update_viewport_info(&mut self.info, &self.ctx, &self.window, false);
@@ -150,6 +163,10 @@ impl Root {
         raw.viewports
             .insert(egui::ViewportId::ROOT, self.info.clone());
         let mut output = self.ctx.run(raw, |ctx| self.app.ui(ctx));
+        if self.theme != self.app.theme() {
+            self.theme = self.app.theme();
+            self.window.set_theme(Some(window_theme(self.theme)));
+        }
         self.counts.layout += 1;
         let primitives = self
             .ctx
@@ -177,11 +194,18 @@ impl Root {
         let frame = self.app.presented(Instant::now());
         if matches!(frame, Presentation::Splash { .. }) {
             self.counts.splash += 1;
-        } else if !self.cleanup_done {
-            second_screen::update::cleanup_after_update(
-                &std::env::args().skip(1).collect::<Vec<_>>(),
-            );
-            self.cleanup_done = true;
+        } else {
+            #[cfg(windows)]
+            if !self.track_bounds {
+                self.track_bounds = true;
+                self.placement.record(&self.window);
+            }
+            if !self.cleanup_done {
+                second_screen::update::cleanup_after_update(
+                    &std::env::args().skip(1).collect::<Vec<_>>(),
+                );
+                self.cleanup_done = true;
+            }
         }
         self.dirty = false;
         self.input
@@ -218,22 +242,42 @@ struct Host {
     activation_class: String,
     #[cfg(windows)]
     pending_activation: std::rc::Rc<std::cell::Cell<u64>>,
+    #[cfg(windows)]
+    placement: Option<placement::Placement>,
 }
 impl Host {
     fn create(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
         let (icon, brand) = second_screen::ui::brand(&self.ctx)?;
         let (width, height) = icon.dimensions();
         let icon = winit::window::Icon::from_rgba(icon.into_raw(), width, height)?;
+        let app =
+            self.factory
+                .take()
+                .ok_or_else(|| anyhow!("Window already initialized"))?(&self.ctx, brand);
+        let theme = app.theme();
         let attributes = Window::default_attributes()
             .with_title("SecondScreen")
             .with_window_icon(Some(icon.clone()))
+            .with_theme(Some(window_theme(theme)))
             .with_visible(false)
             .with_inner_size(winit::dpi::LogicalSize::new(820.0, 760.0))
-            .with_min_inner_size(winit::dpi::LogicalSize::new(640.0, 540.0));
+            .with_min_inner_size(winit::dpi::LogicalSize::<f64>::from(MINIMUM_INNER_SIZE));
+        #[cfg(windows)]
+        let placement = self
+            .placement
+            .take()
+            .ok_or_else(|| anyhow!("Missing window placement"))?;
+        #[cfg(windows)]
+        let startup_area = placement.startup_area(event_loop);
         #[cfg(windows)]
         let attributes = {
             use winit::platform::windows::WindowAttributesExtWindows;
-            attributes.with_class_name(self.activation_class.clone())
+            let attributes = attributes.with_class_name(self.activation_class.clone());
+            if let Some(area) = startup_area {
+                attributes.with_position(area.origin())
+            } else {
+                attributes
+            }
         };
         let window = Arc::new(event_loop.create_window(attributes)?);
         // winit's generic icon config assigns ICON_SMALL only on Windows.
@@ -242,6 +286,9 @@ impl Host {
         {
             use winit::platform::windows::WindowExtWindows;
             window.set_taskbar_icon(Some(icon));
+            if let Some(area) = startup_area {
+                placement.restore(&window, area);
+            }
         }
         let input = egui_winit::State::new(
             self.ctx.clone(),
@@ -255,10 +302,6 @@ impl Host {
             softbuffer::Context::new(window.clone()).map_err(|e| anyhow!("GDI context: {e}"))?;
         let surface = softbuffer::Surface::new(&context, window.clone())
             .map_err(|e| anyhow!("GDI surface: {e}"))?;
-        let app =
-            self.factory
-                .take()
-                .ok_or_else(|| anyhow!("Window already initialized"))?(&self.ctx, brand);
         self.root = Some(Root {
             window: window.clone(),
             surface,
@@ -273,6 +316,11 @@ impl Host {
             dirty: true,
             cleanup_done: false,
             occluded: false,
+            theme,
+            #[cfg(windows)]
+            track_bounds: false,
+            #[cfg(windows)]
+            placement,
             counts: Counts::default(),
         });
         window.set_visible(true);
@@ -303,6 +351,10 @@ impl ApplicationHandler<Wake> for Host {
             return;
         }
         if matches!(event, WindowEvent::CloseRequested) {
+            #[cfg(windows)]
+            if root.track_bounds {
+                root.placement.record(&root.window);
+            }
             event_loop.exit();
             return;
         }
@@ -327,6 +379,17 @@ impl ApplicationHandler<Wake> for Host {
         if let WindowEvent::Occluded(value) = event {
             root.occluded = value;
         }
+        #[cfg(windows)]
+        if root.track_bounds
+            && matches!(
+                event,
+                WindowEvent::Moved(_)
+                    | WindowEvent::Resized(_)
+                    | WindowEvent::ScaleFactorChanged { .. }
+            )
+        {
+            root.placement.record(&root.window);
+        }
         let response = root.input.on_window_event(&root.window, &event);
         if response.repaint
             || matches!(
@@ -348,7 +411,7 @@ impl ApplicationHandler<Wake> for Host {
         if let Some(root) = &mut self.root {
             let requests = self.pending_activation.take();
             if requests != 0 {
-                root.activate(requests);
+                root.activate(requests, event_loop);
             }
         }
         let now = Instant::now();
@@ -385,6 +448,12 @@ impl ApplicationHandler<Wake> for Host {
     }
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.ctx.set_request_repaint_callback(|_| {});
+        #[cfg(windows)]
+        if self.error.is_none()
+            && let Some(root) = &self.root
+        {
+            let _ = root.placement.save();
+        }
         // Optional counters do not log synchronously in the rendering path.
         if let Some(root) = &self.root
             && let Some(path) = std::env::var_os("SECOND_SCREEN_RENDER_METRICS")
@@ -394,6 +463,13 @@ impl ApplicationHandler<Wake> for Host {
                 "logic":c.logic,"layout":c.layout,"raster":c.raster,"present":c.present,"splash":c.splash});
             let _ = std::fs::write(path, report.to_string());
         }
+    }
+}
+
+fn window_theme(theme: Theme) -> winit::window::Theme {
+    match theme {
+        Theme::Dark => winit::window::Theme::Dark,
+        Theme::Light => winit::window::Theme::Light,
     }
 }
 fn dismisses_splash(event: &WindowEvent) -> bool {
@@ -444,6 +520,7 @@ pub fn run(
     factory: Factory,
     diagnostic_paths: Option<(PathBuf, PathBuf)>,
     primary: &instance::Primary,
+    settings_path: &Path,
 ) -> Result<()> {
     let mut builder = EventLoop::<Wake>::with_user_event();
     #[cfg(windows)]
@@ -467,7 +544,7 @@ pub fn run(
         pending
     };
     #[cfg(not(windows))]
-    let _ = primary;
+    let _ = (primary, settings_path);
     let event_loop = builder.build()?;
     let proxy = event_loop.create_proxy();
     let ctx = egui::Context::default();
@@ -490,6 +567,8 @@ pub fn run(
         activation_class: primary.activation.class_name.clone(),
         #[cfg(windows)]
         pending_activation,
+        #[cfg(windows)]
+        placement: Some(placement::Placement::load(settings_path)),
     };
     event_loop.run_app(&mut host)?;
     if let Some(error) = host.error {

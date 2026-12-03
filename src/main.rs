@@ -5,7 +5,7 @@ mod host;
 mod instance;
 
 use anyhow::Context as _;
-use second_screen::{settings, update};
+use second_screen::{settings, ui, update};
 use std::path::PathBuf;
 
 fn main() -> anyhow::Result<()> {
@@ -42,6 +42,14 @@ fn main() -> anyhow::Result<()> {
             _ => None,
         }
     });
+    let initial_page = if diagnostic.is_some()
+        && std::env::var_os("SECOND_SCREEN_DIAGNOSTIC_SETTINGS").is_some()
+    {
+        ui::Page::Settings
+    } else {
+        ui::Page::Connect
+    };
+    let settings_path = path.clone();
     host::run(
         Box::new(move |ctx, brand| {
             Box::new(app::Startup::new(
@@ -50,9 +58,11 @@ fn main() -> anyhow::Result<()> {
                 path,
                 allow_startup_update,
                 diagnostic_motion,
+                initial_page,
             ))
         }),
         diagnostic,
         &primary,
+        &settings_path,
     )
 }

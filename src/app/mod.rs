@@ -45,6 +45,7 @@ impl Startup {
         path: PathBuf,
         allow_startup_update: bool,
         animation_override: Option<bool>,
+        initial_page: ui::Page,
     ) -> Self {
         let (mut settings, message) = match settings::load(&path) {
             Ok(s) => (s, Message::default()),
@@ -65,7 +66,8 @@ impl Startup {
         }
         ui::apply_theme(ctx, settings.theme);
         // Workers start now and can make progress while the illustration runs.
-        let app = App::new(ctx, path, settings, message);
+        let mut app = App::new(ctx, path, settings, message);
+        app.page = initial_page;
         let mut startup = Self {
             brand,
             backdrop: None,
@@ -150,6 +152,10 @@ impl host::Application for Startup {
 
     fn reopen(&mut self, ctx: &egui::Context) {
         self.begin_splash(ctx);
+    }
+
+    fn theme(&self) -> settings::Theme {
+        self.app.settings.theme
     }
 }
 
@@ -384,7 +390,14 @@ mod tests {
             settings::save(&path, &settings).unwrap();
             let ctx = egui::Context::default();
             let (_, brand) = ui::brand(&ctx).unwrap();
-            let mut startup = Startup::new(&ctx, brand, path.clone(), false, Some(animations));
+            let mut startup = Startup::new(
+                &ctx,
+                brand,
+                path.clone(),
+                false,
+                Some(animations),
+                ui::Page::Connect,
+            );
             let shows = enabled && animations;
             assert_eq!(
                 matches!(

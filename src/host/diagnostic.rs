@@ -7,7 +7,7 @@ use std::{
     process::{Child, Command},
     time::{Duration, Instant},
 };
-use winit::dpi::PhysicalSize;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 
 const IDLE: Duration = Duration::from_secs(5);
 const SETTLE: Duration = Duration::from_secs(1);
@@ -46,6 +46,8 @@ pub(super) struct Diagnostic {
     capture_finished: bool,
     reopen: Option<Reopen>,
     secondary: Option<Child>,
+    move_to: Option<PhysicalPosition<i32>>,
+    interactive_capture: &'static str,
 }
 
 #[derive(Clone, Copy)]
@@ -69,6 +71,12 @@ impl Diagnostic {
             Ok("hidden") => Some(Reopen::Hidden),
             _ => None,
         };
+        let move_to = std::env::var("SECOND_SCREEN_DIAGNOSTIC_MOVE")
+            .ok()
+            .and_then(|value| {
+                let (x, y) = value.split_once(',')?;
+                Some(PhysicalPosition::new(x.parse().ok()?, y.parse().ok()?))
+            });
         Self {
             profile,
             report,
@@ -89,6 +97,13 @@ impl Diagnostic {
             capture_finished: reopen.is_some(),
             reopen,
             secondary: None,
+            move_to,
+            interactive_capture: if std::env::var_os("SECOND_SCREEN_DIAGNOSTIC_SETTINGS").is_some()
+            {
+                "05-settings"
+            } else {
+                "05-connect"
+            },
         }
     }
 
@@ -118,7 +133,7 @@ impl Diagnostic {
             Presentation::Interactive if self.first_interactive.is_none() => {
                 self.first_interactive = Some(now);
                 self.skip_at = None;
-                Some("05-connect")
+                Some(self.interactive_capture)
             }
             Presentation::Interactive => None,
         };
@@ -169,6 +184,9 @@ impl Diagnostic {
             }
             Phase::VisibleIdle => {
                 self.sample("visible_idle", now, root);
+                if let Some(position) = self.move_to {
+                    root.window.set_outer_position(position);
+                }
                 let size = root.window.inner_size();
                 let _ = root
                     .window
@@ -315,6 +333,12 @@ impl Diagnostic {
 
     fn sample(&mut self, state: &str, now: Instant, root: &Root) {
         let counts = root.counts;
+        let position = root.window.outer_position().ok().map(|pos| [pos.x, pos.y]);
+        let outer = root.window.outer_size();
+        #[cfg(windows)]
+        let work_area = super::placement::Placement::current_work_area(&root.window);
+        #[cfg(not(windows))]
+        let work_area: Option<[i32; 4]> = None;
         self.results.push(serde_json::json!({
             "state": state,
             "elapsed_ms": now.duration_since(self.start).as_millis(),
@@ -322,6 +346,15 @@ impl Diagnostic {
             "minimized": root.window.is_minimized(),
             "visible": root.window.is_visible(),
             "focused": root.window.has_focus(),
+            "position": position,
+            "outer_size": [outer.width, outer.height],
+            "work_area": work_area,
+            "scale_factor": root.window.scale_factor(),
+            "dark_ui": root.ctx.style().visuals.dark_mode,
+            "window_theme": root.window.theme().map(|theme| match theme {
+                winit::window::Theme::Light => "light",
+                winit::window::Theme::Dark => "dark",
+            }),
             "logic": counts.logic - self.previous.logic,
             "layout": counts.layout - self.previous.layout,
             "raster": counts.raster - self.previous.raster,
