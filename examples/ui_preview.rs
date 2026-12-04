@@ -3,7 +3,7 @@ use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 use second_screen::{
     i18n::Language,
     settings::{Settings, Theme},
-    splash,
+    splash::Splash,
     ui::{self, HostView, Page, UpdateView},
 };
 use std::{
@@ -30,9 +30,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         let ctx = egui::Context::default();
         let (_, brand) = ui::brand(&ctx)?;
-        let backdrop = (scenario == 5)
-            .then(|| splash::backdrop(&ctx))
-            .transpose()?;
+        // The intro as the tablet's screen comes on and the desktop extends onto it.
+        let mut intro = (scenario == 5).then(|| Splash::still(1080.));
         let mut renderer = EguiSoftwareRender::new(ColorFieldOrder::Rgba);
         let mut pixels = vec![[0u8; 4]; width * height];
         let mut settings = Settings {
@@ -91,8 +90,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ..Default::default()
                 },
                 |ctx| {
-                    if let Some(backdrop) = &backdrop {
-                        splash::paint(ctx, &brand, backdrop, settings.language, 0.75);
+                    if let Some(intro) = &mut intro {
+                        intro.paint(ctx, settings.language);
                         return;
                     }
                     ui::header(ctx, &brand, &mut page, settings.language);

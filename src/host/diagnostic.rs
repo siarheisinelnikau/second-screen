@@ -120,14 +120,8 @@ impl Diagnostic {
                         self.skip_at = Some(now + Duration::from_millis(180));
                     }
                     Some("01-opening")
-                } else if (0.50..0.63).contains(&progress) {
-                    Some("02-transfer")
-                } else if (0.73..0.81).contains(&progress) {
-                    Some("03-tablet")
-                } else if progress >= 0.90 {
-                    Some("04-handoff")
                 } else {
-                    None
+                    second_screen::splash::stage(progress)
                 }
             }
             Presentation::Interactive if self.first_interactive.is_none() => {

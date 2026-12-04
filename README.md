@@ -44,7 +44,7 @@ Omit `-Offline` on a clean development computer that needs dependencies. Cargo u
 
 Open **Settings** to choose **Language** (English, Русский, Français, Deutsch, Español, Italiano) and **Appearance → Light / Dark**. Changes apply immediately and save automatically. The tablet viewer has matching language and appearance selectors above its pairing form; its choices are saved in that browser independently of the host. English and Dark remain the defaults for existing installations. No restart or re-pairing is required when changing either preference.
 
-Click, tap or press a key to skip the startup animation. **Show splash screen on launch** in **Settings** applies both when starting SecondScreen and when relaunching it from a shortcut or its EXE to reopen a minimized window. An already visible window is focused without replaying the animation. Clearing the setting or turning off animations in Windows opens the app immediately. SecondScreen saves its splash preference separately from the startup update setting.
+The startup animation shows a steel monitor and tablet: a window glides from the monitor to the tablet, whose screen comes on as the desktop extends across both, and the app opens from the tablet's screen. Click, tap or press a key to go straight to the app. **Show splash screen on launch** in **Settings** applies both when starting SecondScreen and when relaunching it from a shortcut or its EXE to reopen a minimized window. An already visible window is focused without replaying the animation. Clearing the setting or turning off animations in Windows opens the app immediately. SecondScreen saves its splash preference separately from the startup update setting.
 
 SecondScreen remembers the main window's last normal position and size when it closes. It fits the restored window into the available work area after display or scaling changes. Settings is a tab in the main window and shares its placement.
 
@@ -64,7 +64,7 @@ The `virtual-display` feature implements `ExtendedDisplayProvider` with real dev
 
 The Settings captures show the Windows host using isolated profiles at 100% scale. Run `./scripts/render-previews.ps1` to render interface previews through the shared CPU rasterizer.
 
-![A desktop preview arriving on the tablet during the SecondScreen startup animation](docs/screenshots/startup.png)
+![The SecondScreen startup animation: a window has landed on the tablet, whose screen now extends the desktop](docs/screenshots/startup.png)
 
 ![Connect screen in dark mode with the optional virtual-display build](docs/screenshots/connect.png)
 

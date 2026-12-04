@@ -13,26 +13,13 @@ use second_screen::{
     i18n::{self, Message, tr},
     server::Shared,
     settings::{self, Settings},
-    splash,
+    splash::{self, Splash},
     ui::{self, ConnectAction, HostView, UpdateView},
 };
-use std::{
-    path::PathBuf,
-    sync::Arc,
-    time::{Duration, Instant},
-};
-
-const SPLASH_DURATION: Duration = Duration::from_millis(1800);
-const SPLASH_FRAME_INTERVAL: Duration = Duration::from_millis(33);
-
-struct Splash {
-    first_present: Option<Instant>,
-    progress: f32,
-}
+use std::{path::PathBuf, sync::Arc, time::Instant};
 
 pub(super) struct Startup {
     brand: egui::TextureHandle,
-    backdrop: Option<egui::TextureHandle>,
     animation_override: Option<bool>,
     splash: Option<Splash>,
     app: App,
@@ -65,12 +52,11 @@ impl Startup {
             settings.startup_updates = false;
         }
         ui::apply_theme(ctx, settings.theme);
-        // Workers start now and can make progress while the illustration runs.
+        // Workers start now and can make progress while the intro plays.
         let mut app = App::new(ctx, path, settings, message);
         app.page = initial_page;
         let mut startup = Self {
             brand,
-            backdrop: None,
             animation_override,
             splash: None,
             app,
@@ -80,20 +66,12 @@ impl Startup {
     }
 
     fn begin_splash(&mut self, ctx: &egui::Context) {
-        self.splash = None;
-        if self.app.settings.show_splash_on_launch
+        splash::release(ctx);
+        self.splash = (self.app.settings.show_splash_on_launch
             && self
                 .animation_override
-                .unwrap_or_else(host::animations_enabled)
-        {
-            if self.backdrop.is_none() {
-                self.backdrop = splash::backdrop(ctx).ok();
-            }
-            self.splash = self.backdrop.as_ref().map(|_| Splash {
-                first_present: None,
-                progress: 0.0,
-            });
-        }
+                .unwrap_or_else(host::animations_enabled))
+        .then(Splash::default);
     }
 }
 
@@ -109,45 +87,40 @@ impl host::Application for Startup {
     fn ui(&mut self, ctx: &egui::Context) {
         if self
             .splash
-            .as_ref()
-            .and_then(|scene| scene.first_present)
-            .is_some_and(|start| start.elapsed() >= SPLASH_DURATION)
+            .as_mut()
+            .is_some_and(|scene| scene.advance(Instant::now()))
         {
             self.splash = None;
+            splash::release(ctx);
         }
-        if let (Some(scene), Some(backdrop)) = (&mut self.splash, &self.backdrop) {
-            let elapsed = scene
-                .first_present
-                .map_or(Duration::ZERO, |start| start.elapsed());
-            scene.progress = elapsed.as_secs_f32() / SPLASH_DURATION.as_secs_f32();
-            if scene.progress >= splash::HANDOFF {
-                self.app.ui(ctx, &self.brand);
-            }
-            splash::paint(
-                ctx,
-                &self.brand,
-                backdrop,
-                self.app.settings.language,
-                scene.progress,
-            );
-        } else {
+        let Some(scene) = &mut self.splash else {
+            self.app.ui(ctx, &self.brand);
+            return;
+        };
+        // The app is laid out under the intro's backdrop shortly before the iris opens onto it.
+        if scene.shows_content() {
             self.app.ui(ctx, &self.brand);
         }
+        scene.paint(ctx, self.app.settings.language);
     }
 
     fn presented(&mut self, now: Instant) -> Presentation {
         let Some(scene) = &mut self.splash else {
             return Presentation::Interactive;
         };
-        let start = *scene.first_present.get_or_insert(now);
+        let next = scene.presented(now);
         Presentation::Splash {
-            progress: scene.progress,
-            next: (now + SPLASH_FRAME_INTERVAL).min(start + SPLASH_DURATION),
+            progress: scene.progress(),
+            next,
         }
     }
 
     fn dismiss_splash(&mut self) -> bool {
-        self.splash.take().is_some()
+        let Some(scene) = &mut self.splash else {
+            return false;
+        };
+        scene.dismiss(Instant::now());
+        true
     }
 
     fn reopen(&mut self, ctx: &egui::Context) {
@@ -376,6 +349,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::host::Application as _;
+    use std::time::Duration;
 
     #[test]
     fn new_host_honors_saved_splash_and_reduced_motion_and_can_skip() {
@@ -409,6 +383,18 @@ mod tests {
             assert_eq!(startup.dismiss_splash(), shows);
             startup.reopen(&ctx);
             assert_eq!(startup.dismiss_splash(), shows);
+            // A skip runs the ending, then the app is interactive.
+            assert_eq!(
+                matches!(
+                    startup.presented(Instant::now()),
+                    Presentation::Splash { .. }
+                ),
+                shows
+            );
+            if shows {
+                std::thread::sleep(Duration::from_millis(360));
+            }
+            let _ = ctx.run(Default::default(), |ctx| startup.ui(ctx));
             assert!(matches!(
                 startup.presented(Instant::now()),
                 Presentation::Interactive

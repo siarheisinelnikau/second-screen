@@ -28,19 +28,25 @@ pub fn brand(ctx: &egui::Context) -> anyhow::Result<(image::RgbaImage, egui::Tex
     Ok((pixels, texture))
 }
 
-fn accent(ui: &egui::Ui) -> Color32 {
-    if ui.visuals().dark_mode {
+pub fn accent_color(dark: bool) -> Color32 {
+    if dark {
         Color32::from_rgb(171, 201, 255)
     } else {
         Color32::from_rgb(38, 77, 144)
     }
 }
-fn muted(ui: &egui::Ui) -> Color32 {
-    if ui.visuals().dark_mode {
+pub fn muted_color(dark: bool) -> Color32 {
+    if dark {
         Color32::from_rgb(178, 194, 215)
     } else {
         Color32::from_rgb(73, 92, 121)
     }
+}
+fn accent(ui: &egui::Ui) -> Color32 {
+    accent_color(ui.visuals().dark_mode)
+}
+fn muted(ui: &egui::Ui) -> Color32 {
+    muted_color(ui.visuals().dark_mode)
 }
 fn warning(ui: &egui::Ui) -> Color32 {
     if ui.visuals().dark_mode {

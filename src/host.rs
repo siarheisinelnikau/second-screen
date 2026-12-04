@@ -35,6 +35,30 @@ pub trait Application {
     fn theme(&self) -> Theme;
 }
 
+#[cfg(windows)]
+fn set_cloak(window: &Window, cloaked: bool) -> bool {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return false;
+    };
+    let value = i32::from(cloaked);
+    // SAFETY: The window lives on this thread through the call, and the attribute reads a
+    // Win32 BOOL from `value` only during it.
+    unsafe {
+        DwmSetWindowAttribute(
+            handle.hwnd.get() as _,
+            DWMWA_CLOAK as u32,
+            (&raw const value).cast(),
+            size_of_val(&value) as u32,
+        ) >= 0
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Presentation {
     Splash { progress: f32, next: Instant },
@@ -61,12 +85,18 @@ struct Root {
     info: egui::ViewportInfo,
     app: Box<dyn Application>,
     renderer: EguiSoftwareRender,
+    /// The last frame was part of the startup intro.
+    intro: bool,
+    /// The renderer draws straight into the bitmap, without its cache.
+    direct: bool,
     pixels: Vec<[u8; 4]>,
     bitmap: Vec<u32>,
     bitmap_size: [u32; 2],
     dirty: bool,
     cleanup_done: bool,
     occluded: bool,
+    /// The window stays cloaked until its first frame reaches the compositor.
+    cloaked: bool,
     theme: Theme,
     #[cfg(windows)]
     track_bounds: bool,
@@ -128,6 +158,15 @@ impl Root {
         self.window.pre_present_notify();
         buffer.present().map_err(|e| anyhow!("GDI present: {e}"))?;
         self.counts.present += 1;
+        if std::mem::take(&mut self.cloaked) {
+            // Uncloak once the compositor has the first frame.
+            #[cfg(windows)]
+            {
+                // SAFETY: DwmFlush has no arguments or preconditions.
+                unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
+                set_cloak(&self.window, false);
+            }
+        }
         Ok(())
     }
     fn dismiss_splash(&mut self) -> bool {
@@ -179,6 +218,16 @@ impl Root {
         );
         self.pixels
             .resize(size.width as usize * size.height as usize, [0; 4]);
+        // Every frame of the intro changes, so it is drawn straight into the bitmap instead of
+        // through the renderer's cache of unchanged shapes, which would only add a pass.
+        if self.direct != self.intro {
+            self.direct = self.intro;
+            self.renderer = std::mem::replace(
+                &mut self.renderer,
+                EguiSoftwareRender::new(ColorFieldOrder::Rgba),
+            )
+            .with_caching(!self.direct);
+        }
         self.renderer.render(
             &mut BufferMutRef::new(&mut self.pixels, size.width as usize, size.height as usize),
             &primitives,
@@ -192,6 +241,7 @@ impl Root {
         self.bitmap_size = [size.width, size.height];
         self.present()?;
         let frame = self.app.presented(Instant::now());
+        self.intro = matches!(frame, Presentation::Splash { .. });
         if matches!(frame, Presentation::Splash { .. }) {
             self.counts.splash += 1;
         } else {
@@ -310,12 +360,19 @@ impl Host {
             info: Default::default(),
             app,
             renderer: EguiSoftwareRender::new(ColorFieldOrder::Rgba),
+            intro: false,
+            direct: false,
             pixels: Vec::new(),
             bitmap: Vec::new(),
             bitmap_size: [0, 0],
             dirty: true,
             cleanup_done: false,
             occluded: false,
+            // Windows would otherwise show the unpainted client area until the first present.
+            #[cfg(windows)]
+            cloaked: set_cloak(&window, true),
+            #[cfg(not(windows))]
+            cloaked: false,
             theme,
             #[cfg(windows)]
             track_bounds: false,
